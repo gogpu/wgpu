@@ -716,35 +716,18 @@ func convertBufferImageCopyRegions(regions []hal.BufferTextureCopy, format gputy
 	vkRegions := make([]vk.BufferImageCopy, len(regions))
 	for i, r := range regions {
 		bufferRowLength, bufferImageHeight := bufferLayoutInTexels(format, r.TextureBase.Aspect, r.BufferLayout)
-		baseArrayLayer := uint32(0)
-		layerCount := uint32(1)
-		imageOffsetZ := int32(r.TextureBase.Origin.Z)
-		imageExtentDepth := r.Size.DepthOrArrayLayers
-		if dimension != gputypes.TextureDimension3D {
-			baseArrayLayer = r.TextureBase.Origin.Z
-			layerCount = r.Size.DepthOrArrayLayers
-			if layerCount == 0 {
-				layerCount = 1
-			}
-			imageOffsetZ = 0
-			imageExtentDepth = 1
+		imageSubresource, imageOffset := convertImageCopySubresource(r.TextureBase, format, dimension, r.Size.DepthOrArrayLayers)
+		imageExtentDepth := uint32(1)
+		if dimension == gputypes.TextureDimension3D {
+			imageExtentDepth = r.Size.DepthOrArrayLayers
 		}
 
 		vkRegions[i] = vk.BufferImageCopy{
 			BufferOffset:      vk.DeviceSize(r.BufferLayout.Offset),
 			BufferRowLength:   bufferRowLength,
 			BufferImageHeight: bufferImageHeight,
-			ImageSubresource: vk.ImageSubresourceLayers{
-				AspectMask:     textureAspectToVk(r.TextureBase.Aspect, format),
-				MipLevel:       r.TextureBase.MipLevel,
-				BaseArrayLayer: baseArrayLayer,
-				LayerCount:     layerCount,
-			},
-			ImageOffset: vk.Offset3D{
-				X: int32(r.TextureBase.Origin.X),
-				Y: int32(r.TextureBase.Origin.Y),
-				Z: imageOffsetZ,
-			},
+			ImageSubresource:  imageSubresource,
+			ImageOffset:       imageOffset,
 			ImageExtent: vk.Extent3D{
 				Width:  r.Size.Width,
 				Height: r.Size.Height,
@@ -803,6 +786,56 @@ func (e *CommandEncoder) CopyTextureToBuffer(src hal.Texture, dst hal.Buffer, re
 	)
 }
 
+// convertImageCopyRegions converts HAL TextureCopy regions to Vulkan ImageCopy.
+// Origin.Z and DepthOrArrayLayers are a depth offset and depth for a 3D
+// texture and a first array layer and layer count for any other, as WebGPU
+// reads them; Vulkan takes the layers in the subresource, with a z offset of
+// 0 (VUID-vkCmdCopyImage-srcImage-01787), and the depth in the extent, 1
+// unless a side is 3D (VUID-vkCmdCopyImage-srcImage-01790).
+func convertImageCopyRegions(regions []hal.TextureCopy, src, dst *Texture) []vk.ImageCopy {
+	vkRegions := make([]vk.ImageCopy, len(regions))
+	for i, r := range regions {
+		srcSubresource, srcOffset := convertImageCopySubresource(r.SrcBase, src.format, src.dimension, r.Size.DepthOrArrayLayers)
+		dstSubresource, dstOffset := convertImageCopySubresource(r.DstBase, dst.format, dst.dimension, r.Size.DepthOrArrayLayers)
+		depth := uint32(1)
+		if src.dimension == gputypes.TextureDimension3D || dst.dimension == gputypes.TextureDimension3D {
+			depth = r.Size.DepthOrArrayLayers
+		}
+		vkRegions[i] = vk.ImageCopy{
+			SrcSubresource: srcSubresource,
+			SrcOffset:      srcOffset,
+			DstSubresource: dstSubresource,
+			DstOffset:      dstOffset,
+			Extent: vk.Extent3D{
+				Width:  r.Size.Width,
+				Height: r.Size.Height,
+				Depth:  depth,
+			},
+		}
+	}
+	return vkRegions
+}
+
+// convertImageCopySubresource converts a texture side of a copy of layers
+// layers or, in a 3D texture, slices, to its Vulkan subresource and offset,
+// for both the buffer and the texture copies: a 3D texture's Origin.Z is a z
+// offset, any other's its first array layer, its z offset 0.
+func convertImageCopySubresource(base hal.ImageCopyTexture, format gputypes.TextureFormat, dimension gputypes.TextureDimension,
+	layers uint32) (vk.ImageSubresourceLayers, vk.Offset3D) {
+	subresource := vk.ImageSubresourceLayers{
+		AspectMask: textureAspectToVk(base.Aspect, format),
+		MipLevel:   base.MipLevel,
+		LayerCount: 1,
+	}
+	offset := vk.Offset3D{X: int32(base.Origin.X), Y: int32(base.Origin.Y), Z: int32(base.Origin.Z)}
+	if dimension != gputypes.TextureDimension3D {
+		subresource.BaseArrayLayer = base.Origin.Z
+		subresource.LayerCount = max(layers, 1)
+		offset.Z = 0
+	}
+	return subresource, offset
+}
+
 // CopyTextureToTexture copies data between textures.
 func (e *CommandEncoder) CopyTextureToTexture(src, dst hal.Texture, regions []hal.TextureCopy) {
 	if e.active == 0 {
@@ -815,39 +848,7 @@ func (e *CommandEncoder) CopyTextureToTexture(src, dst hal.Texture, regions []ha
 		return
 	}
 
-	vkRegions := make([]vk.ImageCopy, len(regions))
-	for i, r := range regions {
-		vkRegions[i] = vk.ImageCopy{
-			SrcSubresource: vk.ImageSubresourceLayers{
-				AspectMask:     textureAspectToVk(r.SrcBase.Aspect, srcTex.format),
-				MipLevel:       r.SrcBase.MipLevel,
-				BaseArrayLayer: 0,
-				LayerCount:     1,
-			},
-			SrcOffset: vk.Offset3D{
-				X: int32(r.SrcBase.Origin.X),
-				Y: int32(r.SrcBase.Origin.Y),
-				Z: int32(r.SrcBase.Origin.Z),
-			},
-			DstSubresource: vk.ImageSubresourceLayers{
-				AspectMask:     textureAspectToVk(r.DstBase.Aspect, dstTex.format),
-				MipLevel:       r.DstBase.MipLevel,
-				BaseArrayLayer: 0,
-				LayerCount:     1,
-			},
-			DstOffset: vk.Offset3D{
-				X: int32(r.DstBase.Origin.X),
-				Y: int32(r.DstBase.Origin.Y),
-				Z: int32(r.DstBase.Origin.Z),
-			},
-			Extent: vk.Extent3D{
-				Width:  r.Size.Width,
-				Height: r.Size.Height,
-				Depth:  r.Size.DepthOrArrayLayers,
-			},
-		}
-	}
-
+	vkRegions := convertImageCopyRegions(regions, srcTex, dstTex)
 	vkCmdCopyImage(
 		e.device.cmds,
 		e.active,
