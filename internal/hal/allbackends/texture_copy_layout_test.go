@@ -132,3 +132,57 @@ func TestVulkanStencilAspectCopyLayout(t *testing.T) {
 		Usage:         wgpu.TextureUsageCopyDst | wgpu.TextureUsageCopySrc,
 	}, gputypes.TextureAspectStencilOnly, 8, 4)
 }
+
+// TestVulkanTextureToTextureCopyLayers copies two layers from above layer 0 of
+// a 2D array texture and of a 3D texture into another texture of the same
+// kind, two layers further up, and reads them back. A 2D image's layer goes in
+// the copy's baseArrayLayer, its z offset 0 and depth 1
+// (VUID-vkCmdCopyImage-srcImage-01785); in the z offset instead, the copy
+// copied nothing.
+func TestVulkanTextureToTextureCopyLayers(t *testing.T) {
+	device := openVulkanCopyDevice(t, 0)
+	for _, d := range []struct {
+		name string
+		dim  gputypes.TextureDimension
+	}{
+		{"array", gputypes.TextureDimension2D},
+		{"3d", gputypes.TextureDimension3D},
+	} {
+		t.Run(d.name, func(t *testing.T) {
+			const w, h, layers = layeredBaseSize, layeredBaseSize, layeredBaseLayers
+			size := wgpu.Extent3D{Width: w, Height: h, DepthOrArrayLayers: layers}
+			newTexture := func(label string) *wgpu.Texture {
+				tex, err := device.CreateTexture(&wgpu.TextureDescriptor{
+					Label:         label,
+					Size:          size,
+					MipLevelCount: 1,
+					SampleCount:   1,
+					Dimension:     d.dim,
+					Format:        gputypes.TextureFormatRGBA8Unorm,
+					Usage:         wgpu.TextureUsageCopyDst | wgpu.TextureUsageCopySrc,
+				})
+				if err != nil {
+					t.Fatalf("CreateTexture: %v", err)
+				}
+				t.Cleanup(tex.Release)
+				return tex
+			}
+			src := newTexture("layer-copy-src")
+			dst := newTexture("layer-copy-dst")
+			layout := wgpu.ImageDataLayout{BytesPerRow: layeredRowStride, RowsPerImage: h}
+			if err := device.Queue().WriteTexture(&wgpu.ImageCopyTexture{Texture: src}, layeredImage(w, h, layers, 0), &layout, &size); err != nil {
+				t.Fatalf("WriteTexture: %v", err)
+			}
+
+			copied := wgpu.Extent3D{Width: w, Height: h, DepthOrArrayLayers: 2}
+			submitCopy(t, device, func(enc *wgpu.CommandEncoder) {
+				enc.CopyTextureToTexture(src, dst, []wgpu.TextureCopy{{
+					Source:      wgpu.ImageCopyTexture{Texture: src, Origin: wgpu.Origin3D{Z: 1}},
+					Destination: wgpu.ImageCopyTexture{Texture: dst, Origin: wgpu.Origin3D{Z: 2}},
+					Size:        copied,
+				}})
+			})
+			compareLayered(t, readLayered(t, device, dst, 0, 2, copied), w, h, 2, 1, 0)
+		})
+	}
+}
