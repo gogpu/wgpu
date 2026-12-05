@@ -200,7 +200,7 @@ func (q *Queue) submitLocked(commandBuffers []hal.CommandBuffer) (uint64, error)
 	if reason := q.device.raw.GetDeviceRemovedReason(); reason != nil {
 		q.device.logDREDBreadcrumbs()
 		q.retainPreamblesWithoutFence(nativePreambles)
-		return 0, fmt.Errorf("dx12: device removed after ExecuteCommandLists: %w", reason)
+		return 0, deviceRemovedError(q.device.debugStep.Load(), "ExecuteCommandLists", reason)
 	}
 	q.commitScheduledStates(finalStates)
 
@@ -817,11 +817,11 @@ func (q *Queue) Present(surface hal.Surface, _ hal.SurfaceTexture, damageRects [
 			DirtyRects:      &rects[0],
 		}
 		if err := dx12Surface.swapchain.Present1(syncInterval, presentFlags, &params); err != nil {
-			return fmt.Errorf("dx12: Present1 failed: %w", err)
+			return presentError(q.device.debugStep.Load(), "Present1", err)
 		}
 	} else {
 		if err := dx12Surface.swapchain.Present(syncInterval, presentFlags); err != nil {
-			return fmt.Errorf("dx12: Present failed: %w", err)
+			return presentError(q.device.debugStep.Load(), "Present", err)
 		}
 	}
 
@@ -838,6 +838,17 @@ func (q *Queue) Present(surface hal.Surface, _ hal.SurfaceTexture, damageRects [
 	q.device.DrainDebugMessages()
 
 	return nil
+}
+
+// presentError wraps the error of a failed present call at step. A lost
+// device, as dxgi.IsDeviceRemovedError judges it (removed, hung or reset, or a
+// driver internal error), is wrapped as deviceRemovedError wraps it, so
+// errors.Is matches hal.ErrDeviceLost as well as the HRESULT.
+func presentError(step int64, call string, err error) error {
+	if dxgi.IsDeviceRemovedError(err) {
+		return deviceRemovedError(step, call, err)
+	}
+	return fmt.Errorf("dx12: %s failed: %w", call, err)
 }
 
 // GetTimestampPeriod returns the timestamp period in nanoseconds.
