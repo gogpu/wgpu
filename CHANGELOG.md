@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Vulkan `CopyTextureToTexture` copies array layers other than 0** (#461, by @dvoyni). The layer was placed in the
+  copy's z offset with the subresource left at base layer 0, which for a 2D image Vulkan rejects, so nothing above
+  layer 0 was copied; the layer now goes in `baseArrayLayer` with a z offset of 0, and a 3D side keeps its slice in
+  the z offset. A texture array grown by copying its layers into a larger texture no longer loses them.
+- **DX12 answers a lost device at submit and present as `ErrDeviceLost`** (#462, by @dvoyni). A device removal at
+  `Queue.Submit` or `Queue.Present` now returns the typed error and marks the device lost, as `checkHealth` already
+  did; before, those two calls neither matched `errors.Is(err, wgpu.ErrDeviceLost)` nor latched the lost state.
+
 ## [0.35.6] - 2026-11-25
 
 ### Added
