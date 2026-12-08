@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DX12 answers a lost device at submit and present as `ErrDeviceLost`** (#462, by @dvoyni). A device removal at
   `Queue.Submit` or `Queue.Present` now returns the typed error and marks the device lost, as `checkHealth` already
   did; before, those two calls neither matched `errors.Is(err, wgpu.ErrDeviceLost)` nor latched the lost state.
+- **Software backend: destroyed resources are released from the device registry** (#460). The HAL's destroy calls
+  were no-ops and its per-device registry kept every buffer, texture view and sampler for the device's lifetime, so
+  a released buffer's data — and a view's entire parent texture — stayed reachable (about 4 KB leaked per destroyed
+  buffer; present since v0.21.3). Destroy now removes the registry entry, and `Device.Destroy` clears the registry.
+- **Finished and submitted encoders release their usage trackers** (#460). `Finish` hands the trackers to the
+  command buffer and drops the encoder's reference; submit drops the command buffer's reference after merging them
+  into the device trackers — a retained finished encoder or submitted handle can no longer pin them (the shape of
+  Rust wgpu's consumed command buffer).
 
 ## [0.35.6] - 2026-11-25
 
