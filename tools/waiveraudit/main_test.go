@@ -91,7 +91,7 @@ func TestGrowthMissingFile(t *testing.T) {
 	dir := initRepo(t)
 	writeFile(t, dir, "allow.txt", "limit: 1\n")
 	mustGit(t, dir, "add", "-A")
-	mustGit(t, dir, "commit", "-q", "-m", "base")
+	mustGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
 	if _, _, _, err := growth(dir, "allow.txt", "no-such-ref"); err == nil {
 		t.Fatal("growth accepted an unresolvable base ref")
 	}
@@ -103,10 +103,10 @@ func TestGrowthEstablishesSchema(t *testing.T) {
 	dir := initRepo(t)
 	writeFile(t, dir, "allow.txt", "old.go:10\tthe retired path:line form\n")
 	mustGit(t, dir, "add", "-A")
-	mustGit(t, dir, "commit", "-q", "-m", "base")
+	mustGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
 	writeFile(t, dir, "allow.txt", "limit: 2\n"+dataRow("a")+"\n"+dataRow("b")+"\n")
 	mustGit(t, dir, "add", "-A")
-	mustGit(t, dir, "commit", "-q", "-m", "head")
+	mustGit(t, dir, "commit", "-q", "--allow-empty", "-m", "head")
 
 	added, removed, established, err := growth(dir, "allow.txt", "HEAD~1")
 	if err != nil {
@@ -177,5 +177,216 @@ func TestParseToday(t *testing.T) {
 	def, err := parseToday("")
 	if err != nil || !def.Equal(dateOnly(time.Now())) {
 		t.Fatalf("parseToday(\"\") = %v, %v; want the system date", def, err)
+	}
+}
+
+// waiverRow renders one waiver data row for the key (path, symbol, construct).
+func waiverRow(path, symbol, construct string) string {
+	return path + "\t" + symbol + "\t" + construct + "\twhy\twgpu\tP2-API-034\tpermanent"
+}
+
+// amendmentRow renders one amendment data row for the key (path, symbol, construct).
+func amendmentRow(path, symbol, construct string) string {
+	return "2026-11-23\tapproved 2026-12-08 by the maintainer\t" + path + "\t" + symbol + "\t" + construct + "\tnote"
+}
+
+const amendmentHeader = "# amendments\n"
+
+// TestGrowthWithAmendments proves the sanctioned-growth rule in both directions and on every
+// mismatch the policy forbids: sanctioned growth passes; unsanctioned growth, a mismatched
+// amendment (each direction), an amendment without growth, a duplicated key, a stale key and a
+// malformed row all fail; the establishment escape hatch and the empty amendments file behave.
+func TestGrowthWithAmendments(t *testing.T) {
+	const allowHeader = "# waivers\nlimit: 20\n"
+	existing := waiverRow("old.go", "Old", "range")
+	cases := []struct {
+		name      string
+		baseAllow string
+		headAllow string
+		baseAmend string
+		headAmend string
+		wantErr   string
+	}{
+		{
+			name:      "sanctioned growth passes",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n" + waiverRow("new.go", "B", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + amendmentRow("new.go", "A", "range") + "\n" + amendmentRow("new.go", "B", "range") + "\n",
+		},
+		{
+			name:      "unsanctioned growth fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader,
+			wantErr:   "waiver list grew",
+		},
+		{
+			name:      "added waiver key not named by the amendment fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n" + waiverRow("new.go", "B", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + amendmentRow("new.go", "A", "range") + "\n",
+			wantErr:   "not named",
+		},
+		{
+			name:      "amendment key not added in this change fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + amendmentRow("new.go", "A", "range") + "\n" + amendmentRow("old.go", "Old", "range") + "\n",
+			wantErr:   "not added",
+		},
+		{
+			name:      "amendment without growth fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + amendmentRow("old.go", "Old", "range") + "\n",
+			wantErr:   "without a waiver growth",
+		},
+		{
+			name:      "duplicated sanction fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + amendmentRow("new.go", "A", "range") + "\n" + amendmentRow("new.go", "A", "range") + "\n",
+			wantErr:   "sanctioned twice",
+		},
+		{
+			name:      "stale amendment key fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + amendmentRow("new.go", "A", "range") + "\n" + amendmentRow("ghost.go", "Ghost", "range") + "\n",
+			wantErr:   "absent from the waiver list",
+		},
+		{
+			name:      "malformed date fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + "not-a-date\tapproved\tnew.go\tA\trange\tnote\n" + amendmentRow("new.go", "A", "range") + "\n",
+			wantErr:   "malformed date",
+		},
+		{
+			name:      "empty approval reference fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + "2026-11-23\t \tnew.go\tA\trange\tnote\n" + amendmentRow("new.go", "A", "range") + "\n",
+			wantErr:   "empty approval reference",
+		},
+		{
+			name:      "wrong column count fails",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + "2026-11-23\tapproved\tnew.go\tA\trange\n" + amendmentRow("new.go", "A", "range") + "\n",
+			wantErr:   "malformed row",
+		},
+		{
+			name:      "empty amendments file and no growth passes",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + existing + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader,
+		},
+		{
+			name:      "establishment escape hatch still applies",
+			baseAllow: "# legacy schema without a limit header\n" + existing + "\n",
+			headAllow: "# legacy schema without a limit header\n" + existing + "\n" + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader,
+		},
+		{
+			name:      "swap with an amendment row fails as named-but-not-added",
+			baseAllow: allowHeader + existing + "\n",
+			headAllow: allowHeader + waiverRow("new.go", "A", "range") + "\n",
+			baseAmend: amendmentHeader,
+			headAmend: amendmentHeader + amendmentRow("new.go", "A", "range") + "\n",
+			wantErr:   "without a waiver growth",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := initRepo(t)
+			writeFile(t, dir, "allow.txt", tc.baseAllow)
+			writeFile(t, dir, "amend.txt", tc.baseAmend)
+			mustGit(t, dir, "add", "-A")
+			mustGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+			writeFile(t, dir, "allow.txt", tc.headAllow)
+			writeFile(t, dir, "amend.txt", tc.headAmend)
+			mustGit(t, dir, "add", "-A")
+			mustGit(t, dir, "commit", "-q", "--allow-empty", "-m", "head")
+
+			err := growthWithAmendments(dir, "allow.txt", "amend.txt", "HEAD~1")
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("growthWithAmendments: %v, want pass", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("growthWithAmendments passed, want error containing %q", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q does not contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestGrowthAmendmentsAppendOnly proves amendment rows are append-only: removing one alone fails,
+// removing one together with its waiver key passes, and deleting the amendments file at an
+// established base fails.
+func TestGrowthAmendmentsAppendOnly(t *testing.T) {
+	const allowHeader = "# waivers\nlimit: 20\n"
+	existing := waiverRow("old.go", "Old", "range")
+	amend := amendmentRow("old.go", "Old", "range")
+
+	// Unpaired removal: the amendment row goes, the waiver stays.
+	dir := initRepo(t)
+	writeFile(t, dir, "allow.txt", allowHeader+existing+"\n")
+	writeFile(t, dir, "amend.txt", amendmentHeader+amend+"\n")
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "base")
+	writeFile(t, dir, "amend.txt", amendmentHeader)
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "head")
+	err := growthWithAmendments(dir, "allow.txt", "amend.txt", "HEAD~1")
+	if err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Fatalf("unpaired amendment removal: err = %v, want an append-only failure", err)
+	}
+
+	// Paired removal: the amendment row and its waiver go together.
+	dir = initRepo(t)
+	writeFile(t, dir, "allow.txt", allowHeader+existing+"\n")
+	writeFile(t, dir, "amend.txt", amendmentHeader+amend+"\n")
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "base")
+	writeFile(t, dir, "allow.txt", allowHeader)
+	writeFile(t, dir, "amend.txt", amendmentHeader)
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "head")
+	if err := growthWithAmendments(dir, "allow.txt", "amend.txt", "HEAD~1"); err != nil {
+		t.Fatalf("paired removal: %v, want pass", err)
+	}
+
+	// Deleted amendments file: erasing the record is a failure.
+	dir = initRepo(t)
+	writeFile(t, dir, "allow.txt", allowHeader+existing+"\n")
+	writeFile(t, dir, "amend.txt", amendmentHeader+amend+"\n")
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "base")
+	if err := os.Remove(filepath.Join(dir, "amend.txt")); err != nil {
+		t.Fatalf("remove amend.txt: %v", err)
+	}
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "head")
+	err = growthWithAmendments(dir, "allow.txt", "amend.txt", "HEAD~1")
+	if err == nil || !strings.Contains(err.Error(), "amendments file missing at HEAD") {
+		t.Fatalf("deleted amendments file: err = %v, want a missing-file failure", err)
 	}
 }

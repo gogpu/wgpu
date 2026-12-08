@@ -1,7 +1,9 @@
 name: Waiver audit
 
 # The public-layer waiver file (internal/layoutcheck/publiclayer_allow.txt) has two properties the hermetic
-# checker cannot enforce: it may not grow against the PR base, and a dated entry expires. The checker owns
+# checker cannot enforce: it may not grow against the PR base except through a matching amendment
+# (internal/layoutcheck/publiclayer_amendments.txt — the added waiver keys must equal the keys named by the
+# amendment rows added in the same change), and a dated entry expires. The checker owns
 # the format, the stale/unused failure and the count limit; this workflow owns the clock and the history.
 #
 # It is its own file, not a job in ci.yml, because a workflow-level `schedule` trigger would run every job in
@@ -54,7 +56,7 @@ jobs:
       if: github.event_name == 'pull_request'
       run: |
         base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
-        "$RUNNER_TEMP/waiveraudit" growth -file internal/layoutcheck/publiclayer_allow.txt -base "$base"
+        "$RUNNER_TEMP/waiveraudit" growth -file internal/layoutcheck/publiclayer_allow.txt -amendments internal/layoutcheck/publiclayer_amendments.txt -base "$base"
 
     # The path the PR-only check cannot see: an admin merge (ruleset bypass) or a merge whose PR run never
     # saw the final tree. github.event.before is the branch's previous head, so base..HEAD is exactly what
@@ -67,4 +69,4 @@ jobs:
           echo "no previous head on this branch: nothing to diff"
           exit 0
         fi
-        "$RUNNER_TEMP/waiveraudit" growth -file internal/layoutcheck/publiclayer_allow.txt -base "$before"
+        "$RUNNER_TEMP/waiveraudit" growth -file internal/layoutcheck/publiclayer_allow.txt -amendments internal/layoutcheck/publiclayer_amendments.txt -base "$before"
