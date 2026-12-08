@@ -1207,6 +1207,17 @@ func (cb *CommandBuffer) MarkSubmitted() {
 // IsSubmitted reports whether the command buffer has been submitted.
 func (cb *CommandBuffer) IsSubmitted() bool { return cb.submitted }
 
+// DropTrackers releases the command buffer's encoding-time usage trackers once
+// the queue has merged them into the device trackers (Queue.Submit's
+// postSubmit). A submitted command buffer cannot be resubmitted, so nothing
+// reads them again; keeping the reference would let a retained submitted handle
+// pin the encoder's two trackers (P1-CORE-046).
+func (cb *CommandBuffer) DropTrackers() {
+	if cb.core != nil {
+		cb.core.ReleaseTrackers()
+	}
+}
+
 // NewTestCommandBuffer builds a command buffer over core state and a device
 // seam view, without an encoder behind it. It backs the root package's
 // white-box tests of the barrier-injection path, which need a command buffer
