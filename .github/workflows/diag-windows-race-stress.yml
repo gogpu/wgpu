@@ -36,17 +36,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: go1.25.14
+          # '1.25' resolves to the latest 1.25 patch, the same toolchain the CI
+          # race leg installs (ci.yml matrix go-version: ['1.25']). Pin the
+          # exact patch too: go-version-file would install go.mod's 1.25.0,
+          # which is NOT the toolchain that crashed.
+          - name: go1.25-latest
+            goversion: '1.25'
             toolchain: local
             godebug: ''
-          - name: go1.25.14-asyncpreemptoff
+          - name: go1.25-latest-asyncpreemptoff
+            goversion: '1.25'
             toolchain: local
             godebug: 'asyncpreemptoff=1'
           - name: go1.26.5
-            toolchain: go1.26.5
+            goversion: '1.26.5'
+            toolchain: local
             godebug: ''
           - name: go1.27.4
-            toolchain: go1.27.4
+            goversion: '1.27.4'
+            toolchain: local
             godebug: ''
     env:
       CGO_ENABLED: '1'
@@ -59,7 +67,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.goversion }}
 
       - name: Environment info
         run: |
