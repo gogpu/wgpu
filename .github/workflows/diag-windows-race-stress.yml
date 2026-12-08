@@ -1,0 +1,153 @@
+name: Diag - Windows race stress
+
+# TEMPORARY diagnostic workflow for the branch diag/windows-race-stress (draft PR only;
+# deleted with the branch, never merged).
+#
+# Purpose: characterize the nondeterministic crash seen on main run 48053118576
+# (commit 209ff97e): `go test -race` -> `exit status 0xc0000005` in
+# github.com/gogpu/wgpu/internal/hal/vulkan after 0.337 s with no test output.
+# The same tree passed the race leg on the PR head and on attempt 2, so the event
+# is rare; this workflow amplifies it and captures the evidence the first failure
+# could not give:
+#   - the last test line before the crash (-test.v per iteration),
+#   - a WER mini dump of the faulting process,
+#   - whether the crash needs test code at all (startup-only probe),
+#   - whether it follows the toolchain (1.25.14 vs 1.26.5 vs 1.27.4) and
+#     asynchronous preemption (asyncpreemptoff=1).
+# It changes nothing in ci.yml and has no effect outside this branch.
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  stress:
+    name: Diag - ${{ matrix.name }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: go1.25.14
+            toolchain: local
+            godebug: ''
+          - name: go1.25.14-asyncpreemptoff
+            toolchain: local
+            godebug: 'asyncpreemptoff=1'
+          - name: go1.26.5
+            toolchain: go1.26.5
+            godebug: ''
+          - name: go1.27.4
+            toolchain: go1.27.4
+            godebug: ''
+    env:
+      CGO_ENABLED: '1'
+      GOTOOLCHAIN: ${{ matrix.toolchain }}
+      GODEBUG: ${{ matrix.godebug }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Environment info
+        run: |
+          go version
+          "GOTOOLCHAIN=$env:GOTOOLCHAIN GODEBUG=$env:GODEBUG"
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          (Get-CimInstance Win32_OperatingSystem).Version
+          "logical CPUs: $((Get-CimInstance Win32_Processor).NumberOfLogicalProcessors)"
+          "RAM bytes: $((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory)"
+
+      - name: Enable WER local dumps
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Path $k -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpFolder -Value (Join-Path $PWD 'dumps') -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpCount -Value 30 -PropertyType DWord -Force | Out-Null
+          New-Item -ItemType Directory -Force dumps | Out-Null
+
+      - name: Build race test binary
+        run: |
+          go version
+          go test -race -c -o vulkan.test.exe ./internal/hal/vulkan
+          $h = (Get-FileHash .\vulkan.test.exe -Algorithm SHA256).Hash
+          "binary sha256: $h size: $((Get-Item .\vulkan.test.exe).Length)"
+
+      # Startup-only probe: runs the binary with no tests selected. A crash here is
+      # process/toolchain/environment level, not test logic.
+      - name: Startup-only stress (100 runs, no tests selected)
+        run: |
+          $iter = 100
+          $fail = 0
+          for ($i = 0; $i -lt $iter; $i++) {
+            $log = Join-Path $env:RUNNER_TEMP "start-$i.log"
+            & .\vulkan.test.exe -test.run '^$' -test.v *> $log
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $fail++
+              Write-Output "STARTUP CRASH iter=$i exit=$code"
+              Get-Content $log -Tail 80
+              Copy-Item $log "crash-start-$i.log"
+              if ($fail -ge 3) { break }
+            }
+            if ($i % 25 -eq 24) { Write-Output "startup iter $($i+1)/$iter ok, failures=$fail" }
+          }
+          Write-Output "startup probe done: $iter iterations, $fail failures"
+          if ($fail -gt 0) { exit 1 }
+
+      # Full package stress with -test.v: the last test line before a crash names
+      # where the process died.
+      - name: Package stress (150 runs, verbose)
+        run: |
+          $iter = 150
+          $fail = 0
+          for ($i = 0; $i -lt $iter; $i++) {
+            $log = Join-Path $env:RUNNER_TEMP "run-$i.log"
+            & .\vulkan.test.exe -test.v *> $log
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $fail++
+              Write-Output "CRASH iter=$i exit=$code"
+              Get-Content $log -Tail 80
+              Copy-Item $log "crash-$i.log"
+              if ($fail -ge 3) { break }
+            }
+            if ($i % 25 -eq 24) { Write-Output "package iter $($i+1)/$iter ok, failures=$fail" }
+          }
+          Write-Output "package stress done: $iter iterations, $fail failures"
+          if ($fail -gt 0) { exit 1 }
+
+      - name: Collect WER dumps
+        if: always()
+        run: |
+          if (Test-Path dumps) {
+            $n = (Get-ChildItem dumps -File | Measure-Object).Count
+            Write-Output "dumps: $n file(s)"
+            Get-ChildItem dumps -File | ForEach-Object { "$($_.Name) $($_.Length)" }
+          } else {
+            Write-Output "no dumps directory"
+          }
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: diag-${{ matrix.name }}
+          path: |
+            crash-*.log
+            dumps/**
+          if-no-files-found: ignore
+          retention-days: 3
