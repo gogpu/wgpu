@@ -90,11 +90,15 @@ jobs:
       # process/toolchain/environment level, not test logic.
       - name: Startup-only stress (100 runs, no tests selected)
         run: |
+          # Flags must be quoted: PowerShell splits an unquoted -test.run into
+          # -test and .run at the dot, and the binary exits 2 on unknown -test.
           $iter = 100
           $fail = 0
+          $ran = 0
           for ($i = 0; $i -lt $iter; $i++) {
+            $ran++
             $log = Join-Path $env:RUNNER_TEMP "start-$i.log"
-            & .\vulkan.test.exe -test.run '^$' -test.v *> $log
+            & .\vulkan.test.exe '-test.run' '^$' '-test.v' *> $log
             $code = $LASTEXITCODE
             if ($code -ne 0) {
               $fail++
@@ -105,7 +109,7 @@ jobs:
             }
             if ($i % 25 -eq 24) { Write-Output "startup iter $($i+1)/$iter ok, failures=$fail" }
           }
-          Write-Output "startup probe done: $iter iterations, $fail failures"
+          Write-Output "startup probe done: $ran iterations run, $fail failures"
           if ($fail -gt 0) { exit 1 }
 
       # Full package stress with -test.v: the last test line before a crash names
@@ -114,9 +118,11 @@ jobs:
         run: |
           $iter = 150
           $fail = 0
+          $ran = 0
           for ($i = 0; $i -lt $iter; $i++) {
+            $ran++
             $log = Join-Path $env:RUNNER_TEMP "run-$i.log"
-            & .\vulkan.test.exe -test.v *> $log
+            & .\vulkan.test.exe '-test.v' *> $log
             $code = $LASTEXITCODE
             if ($code -ne 0) {
               $fail++
@@ -127,7 +133,7 @@ jobs:
             }
             if ($i % 25 -eq 24) { Write-Output "package iter $($i+1)/$iter ok, failures=$fail" }
           }
-          Write-Output "package stress done: $iter iterations, $fail failures"
+          Write-Output "package stress done: $ran iterations run, $fail failures"
           if ($fail -gt 0) { exit 1 }
 
       - name: Collect WER dumps
