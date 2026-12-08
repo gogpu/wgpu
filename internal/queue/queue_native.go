@@ -252,12 +252,17 @@ func (q *Queue) submitLocked(commandBuffers []*encoder.CommandBuffer) (uint64, e
 // 3. Triages deferred resource destructions
 func (q *Queue) postSubmit(subIdx uint64, commandBuffers []*encoder.CommandBuffer) {
 	// Mark all command buffers as submitted to prevent double-submit (VAL-A6),
-	// and drop the encode-time reference sets. This runs before the DestroyQueue
-	// lookup below: the HAL submit has already succeeded, so these buffers are
-	// spent whether or not there is a queue to triage.
+	// drop the encode-time reference sets, and release the usage trackers the
+	// queue has already merged into the device trackers (injectBarriers during
+	// assembleSubmission). This runs before the DestroyQueue lookup below: the
+	// HAL submit has already succeeded, so these buffers are spent whether or
+	// not there is a queue to triage. A spent buffer cannot be resubmitted, so
+	// nothing reads its trackers again; dropping them keeps a retained
+	// submitted handle from pinning them (P1-CORE-046).
 	for _, cb := range commandBuffers {
 		if cb != nil {
 			cb.MarkSubmitted()
+			cb.DropTrackers()
 		}
 	}
 

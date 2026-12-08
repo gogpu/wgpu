@@ -806,6 +806,10 @@ func (e *CoreCommandEncoder) Finish() (*CoreCommandBuffer, error) {
 			cb.raw = e.cbList[0]
 		}
 		e.cbList = nil
+		// The command buffer owns the trackers now. Dropping the encoder's
+		// reference keeps a retained finished encoder from pinning them; a
+		// finished encoder cannot record again (every path checks its status).
+		e.mutable = nil
 		return cb, nil
 	}
 
@@ -824,12 +828,15 @@ func (e *CoreCommandEncoder) Finish() (*CoreCommandBuffer, error) {
 
 	untrackResource(uintptr(unsafe.Pointer(e))) //nolint:gosec // debug tracking uses pointer as unique ID
 
-	return &CoreCommandBuffer{
+	cb := &CoreCommandBuffer{
 		raw:     halCmdBuffer,
 		device:  e.device,
 		mutable: e.mutable,
 		label:   e.label,
-	}, nil
+	}
+	// The command buffer owns the trackers now; see the multi-CB path above.
+	e.mutable = nil
+	return cb, nil
 }
 
 // =============================================================================
@@ -2009,6 +2016,19 @@ func (cb *CoreCommandBuffer) BufferScope() *track.EncoderBufferTracker {
 		return nil
 	}
 	return cb.mutable.bufferTracker
+}
+
+// ReleaseTrackers drops the command buffer's reference to the encoding-time
+// usage trackers. The queue calls it after merging them into the device
+// trackers: a submitted command buffer cannot be resubmitted, so nothing reads
+// them again, and a retained submitted handle must not pin the encoder's two
+// trackers (P1-CORE-046). After this, TextureScope and BufferScope answer nil.
+//
+// Reference: wgpu-core consumes a baked command buffer's trackers on submit
+// (device/queue.rs merges them into the device tracker; the command buffer is
+// spent), it never keeps them reachable through the submitted object.
+func (cb *CoreCommandBuffer) ReleaseTrackers() {
+	cb.mutable = nil
 }
 
 // =============================================================================
