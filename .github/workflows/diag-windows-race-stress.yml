@@ -75,6 +75,9 @@ jobs:
           "GOTOOLCHAIN=$env:GOTOOLCHAIN GODEBUG=$env:GODEBUG"
           (Get-CimInstance Win32_OperatingSystem).Caption
           (Get-CimInstance Win32_OperatingSystem).Version
+          # The CPU model matters: golang/go#81238 (VEH recovery corrupting the heap)
+          # reproduced on Intel AMX hosts and was clean on AMD hosts.
+          "CPU: $((Get-CimInstance Win32_Processor).Name)"
           "logical CPUs: $((Get-CimInstance Win32_Processor).NumberOfLogicalProcessors)"
           "RAM bytes: $((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory)"
 
@@ -166,6 +169,183 @@ jobs:
           name: diag-${{ matrix.name }}
           path: |
             crash-*.log
+            dumps/**
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # Round 4, discriminator 1: the exact CI invocation that crashed, in a loop.
+  # The failing artifact was the full `go test -race -count=1 ./...` step, not a
+  # single package binary, so this job reproduces that artifact and its
+  # environment (sequential multi-package run on one VM).
+  fullsuite:
+    name: Diag - full race suite loop (go1.25 latest)
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '1'
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25'
+
+      - name: Environment info
+        run: |
+          go version
+          "CPU: $((Get-CimInstance Win32_Processor).Name)"
+          "logical CPUs: $((Get-CimInstance Win32_Processor).NumberOfLogicalProcessors)"
+
+      - name: Enable WER local dumps
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Path $k -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpFolder -Value (Join-Path $PWD 'dumps') -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpCount -Value 30 -PropertyType DWord -Force | Out-Null
+          New-Item -ItemType Directory -Force dumps | Out-Null
+
+      - name: Loop the full race suite
+        run: |
+          $iter = 8
+          $fail = 0
+          $ran = 0
+          for ($i = 0; $i -lt $iter; $i++) {
+            $ran++
+            $log = Join-Path $env:RUNNER_TEMP "full-$i.log"
+            & go test '-race' '-count=1' './...' *> $log
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $fail++
+              Write-Output "FULL-SUITE CRASH iter=$i exit=$code"
+              Get-Content $log -Tail 100
+              Copy-Item $log "crash-full-$i.log"
+              if ($fail -ge 2) { break }
+            }
+            Write-Output "full-suite iter $($i+1)/$iter ok, failures=$fail"
+          }
+          Write-Output "full-suite loop done: $ran iterations run, $fail failures"
+          if ($fail -gt 0) { exit 1 }
+          if ($ran -ne $iter) { Write-Output "HARNESS: expected $iter iterations, ran $ran with 0 failures"; exit 1 }
+
+      - name: Collect WER dumps
+        if: always()
+        run: |
+          if (Test-Path dumps) {
+            Get-ChildItem dumps -File | ForEach-Object { "$($_.Name) $($_.Length)" }
+          } else {
+            Write-Output "no dumps directory"
+          }
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: diag-fullsuite
+          path: |
+            crash-full-*.log
+            dumps/**
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # Round 4, discriminator 2: link-only probes. goffi's read of its own tree says
+  # the Windows call path is identical with CGO=0/1 and adds nothing to the
+  # runtime's winsyscall entry; this pair (goffi linked vs stdlib only, both zero
+  # FFI) tests link-time co-location under the same race stress.
+  probes:
+    name: Diag - link probes (goffi vs stdlib, race)
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '1'
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25'
+
+      - name: Environment info
+        run: |
+          go version
+          "CPU: $((Get-CimInstance Win32_Processor).Name)"
+
+      - name: Enable WER local dumps
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Path $k -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpFolder -Value (Join-Path $PWD 'dumps') -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-Item -ItemType Directory -Force dumps | Out-Null
+
+      - name: Build probe binaries
+        run: |
+          go test '-race' -c -o probe-gofilinked.exe ./internal/raceprobe/gofilinked
+          go test '-race' -c -o probe-plain.exe ./internal/raceprobe/plain
+          "gofilinked sha256: $((Get-FileHash .\probe-gofilinked.exe -Algorithm SHA256).Hash) size: $((Get-Item .\probe-gofilinked.exe).Length)"
+          "plain      sha256: $((Get-FileHash .\probe-plain.exe -Algorithm SHA256).Hash) size: $((Get-Item .\probe-plain.exe).Length)"
+
+      - name: Stress goffi-linked probe (200 runs, zero FFI)
+        run: |
+          $iter = 200
+          $fail = 0
+          $ran = 0
+          for ($i = 0; $i -lt $iter; $i++) {
+            $ran++
+            $log = Join-Path $env:RUNNER_TEMP "probe-gf-$i.log"
+            & .\probe-gofilinked.exe '-test.v' *> $log
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $fail++
+              Write-Output "GOFFI-PROBE CRASH iter=$i exit=$code"
+              Get-Content $log -Tail 60
+              Copy-Item $log "crash-probe-gofilinked-$i.log"
+              if ($fail -ge 3) { break }
+            }
+          }
+          Write-Output "goffi probe done: $ran iterations run, $fail failures"
+          if ($fail -gt 0) { exit 1 }
+          if ($ran -ne $iter) { Write-Output "HARNESS: expected $iter iterations, ran $ran with 0 failures"; exit 1 }
+
+      - name: Stress stdlib-only probe (200 runs)
+        run: |
+          $iter = 200
+          $fail = 0
+          $ran = 0
+          for ($i = 0; $i -lt $iter; $i++) {
+            $ran++
+            $log = Join-Path $env:RUNNER_TEMP "probe-pl-$i.log"
+            & .\probe-plain.exe '-test.v' *> $log
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $fail++
+              Write-Output "PLAIN-PROBE CRASH iter=$i exit=$code"
+              Get-Content $log -Tail 60
+              Copy-Item $log "crash-probe-plain-$i.log"
+              if ($fail -ge 3) { break }
+            }
+          }
+          Write-Output "plain probe done: $ran iterations run, $fail failures"
+          if ($fail -gt 0) { exit 1 }
+          if ($ran -ne $iter) { Write-Output "HARNESS: expected $iter iterations, ran $ran with 0 failures"; exit 1 }
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: diag-probes
+          path: |
+            crash-probe-*.log
             dumps/**
           if-no-files-found: ignore
           retention-days: 3
