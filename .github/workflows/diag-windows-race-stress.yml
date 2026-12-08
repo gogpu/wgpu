@@ -111,6 +111,9 @@ jobs:
           }
           Write-Output "startup probe done: $ran iterations run, $fail failures"
           if ($fail -gt 0) { exit 1 }
+          # Harness self-check: a loop that stopped early without a recorded crash is
+          # a broken harness, never evidence (LESSONS 2026-12-08).
+          if ($ran -ne $iter) { Write-Output "HARNESS: expected $iter iterations, ran $ran with 0 failures"; exit 1 }
 
       # Full package stress with -test.v: the last test line before a crash names
       # where the process died.
@@ -135,6 +138,7 @@ jobs:
           }
           Write-Output "package stress done: $ran iterations run, $fail failures"
           if ($fail -gt 0) { exit 1 }
+          if ($ran -ne $iter) { Write-Output "HARNESS: expected $iter iterations, ran $ran with 0 failures"; exit 1 }
 
       - name: Collect WER dumps
         if: always()
