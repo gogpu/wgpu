@@ -6,9 +6,17 @@
 //
 // Subcommands:
 //
-//	growth -file <path> -base <ref>
+//	growth -file <path> -base <ref> [-amendments <path>]
 //	    Runs `git diff --unified=0 <base>..HEAD -- <file>` and fails when the number of ADDED data-row
 //	    lines exceeds the number of REMOVED data-row lines.
+//
+//	    With -amendments, a net growth is sanctioned only by the amendment rows ADDED in the same
+//	    change: the keys (path, symbol, construct) of the added waiver rows must equal the keys named
+//	    by the added amendment rows, exactly. An amendment row without a matching added waiver key,
+//	    an added waiver key without a matching amendment row, a key sanctioned by two amendments, a
+//	    malformed amendment row (bad date, empty approval reference, wrong column count) and an
+//	    amendment naming a key absent from the waiver list at HEAD all fail. Without -amendments the
+//	    legacy behaviour is kept: any growth fails (manual runs only; CI always passes -amendments).
 //
 //	    The exact rule. With --unified=0 there are no context lines. A diff line is a DATA row when its
 //	    body (after the leading + or -) is non-blank and is neither a comment (`#...`) nor the `limit:`
@@ -41,6 +49,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 )
@@ -80,11 +89,15 @@ func runGrowthCLI(args []string) error {
 	fs := flag.NewFlagSet("growth", flag.ContinueOnError)
 	file := fs.String("file", "", "waiver file, repo-relative")
 	base := fs.String("base", "", "git ref to diff against (the PR base)")
+	amendments := fs.String("amendments", "", "waiver amendments file, repo-relative; when set, net growth is sanctioned only by amendment rows added in the same change")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *file == "" || *base == "" {
 		return errors.New("growth: -file and -base are required")
+	}
+	if *amendments != "" {
+		return growthWithAmendments(".", *file, *amendments, *base)
 	}
 	added, removed, established, err := growth(".", *file, *base)
 	if err != nil {
@@ -272,4 +285,206 @@ func isISODate(s string) bool {
 		}
 	}
 	return true
+}
+
+// amendmentColumns is the amendment data-row column count: date, approval, path, symbol, construct, note.
+const amendmentColumns = 6
+
+// growthWithAmendments enforces the sanctioned-growth rule for an established waiver list: a net
+// growth is allowed only when the added waiver keys equal, exactly, the keys named by the amendment
+// rows added in the same base..HEAD change. Everything else fails closed.
+func growthWithAmendments(dir, file, amendmentsFile, base string) error {
+	waiverDiff, err := gitDiff(dir, base, file)
+	if err != nil {
+		return err
+	}
+	addedRows, removedRows := splitDiffDataRows(waiverDiff)
+	addedCount, removedCount := len(addedRows), len(removedRows)
+
+	if !baseHasLimit(dir, file, base) {
+		fmt.Printf("waiver growth not enforced: %d added, %d removed (%s..HEAD); the base carries no `limit:` header, so this change establishes the schema (the dated amendment)\n", addedCount, removedCount, base)
+		return nil
+	}
+
+	// Validate every amendment row present at HEAD: format, single sanction per key, and the named
+	// key must exist in the waiver list at HEAD (a stale amendment is a failure). A deleted
+	// amendments file is a failure as well: the record of past sanctions is not optional.
+	headAmendments, err := fileAtRef(dir, amendmentsFile, "HEAD")
+	if err != nil {
+		return fmt.Errorf("amendments file missing at HEAD: %w", err)
+	}
+	headWaivers, err := fileAtRef(dir, file, "HEAD")
+	if err != nil {
+		return fmt.Errorf("waiver file missing at HEAD: %w", err)
+	}
+	waiverKeys := keySet(dataRowsOf(headWaivers))
+	sanctionedBy := make(map[string]int)
+	for i, row := range dataRowsOf(headAmendments) {
+		fields := strings.Split(row, "\t")
+		if len(fields) != amendmentColumns {
+			return fmt.Errorf("amendment row %d: malformed row (%d columns, want %d)", i+1, len(fields), amendmentColumns)
+		}
+		if date := strings.TrimSpace(fields[0]); !isISODate(date) {
+			return fmt.Errorf("amendment row %d: malformed date %q (want YYYY-MM-DD)", i+1, date)
+		}
+		if strings.TrimSpace(fields[1]) == "" {
+			return fmt.Errorf("amendment row %d: empty approval reference", i+1)
+		}
+		key := waiverKey(fields[2], fields[3], fields[4])
+		if prev, dup := sanctionedBy[key]; dup {
+			return fmt.Errorf("amendment key %q is sanctioned twice (rows %d and %d); a key is sanctioned once", key, prev, i+1)
+		}
+		sanctionedBy[key] = i + 1
+		if _, ok := waiverKeys[key]; !ok {
+			return fmt.Errorf("amendment row %d names a key absent from the waiver list at HEAD: %q", i+1, key)
+		}
+	}
+
+	amendDiff, err := gitDiff(dir, base, amendmentsFile)
+	if err != nil {
+		return err
+	}
+	amendAddedRows, amendRemovedRows := splitDiffDataRows(amendDiff)
+
+	// Amendment rows are append-only: removing one is allowed only together with removing the
+	// waiver key it sanctions, in the same change. Anything else erases history silently.
+	if len(amendRemovedRows) > 0 {
+		removedWaiverKeys := keySet(removedRows)
+		if unpaired := unpairedAmendRemovals(amendRemovedRows, removedWaiverKeys); len(unpaired) > 0 {
+			return fmt.Errorf("amendment row removed without removing its waiver in the same change (%s..HEAD): %q; amendment rows are append-only", base, unpaired)
+		}
+	}
+
+	if addedCount <= removedCount {
+		if len(amendAddedRows) > 0 {
+			return fmt.Errorf("amendment rows added without a waiver growth in the same change (%s..HEAD): %d amendment row(s) added, %d waiver row(s) added, %d removed; every named key must actually be added", base, len(amendAddedRows), addedCount, removedCount)
+		}
+		fmt.Printf("waiver growth ok: %d added, %d removed (%s..HEAD)\n", addedCount, removedCount, base)
+		return nil
+	}
+
+	if len(amendAddedRows) == 0 {
+		return fmt.Errorf("waiver list grew: %d data rows added, %d removed (%s..HEAD); a lead-approved change is a dated amendment row in %s, not a silent edit", addedCount, removedCount, base, amendmentsFile)
+	}
+	addedKeys := keySet(addedRows)
+	namedKeys := amendmentKeySet(amendAddedRows)
+	var notNamed, notAdded []string
+	for key := range addedKeys {
+		if _, ok := namedKeys[key]; !ok {
+			notNamed = append(notNamed, key)
+		}
+	}
+	for key := range namedKeys {
+		if _, ok := addedKeys[key]; !ok {
+			notAdded = append(notAdded, key)
+		}
+	}
+	if len(notNamed) > 0 || len(notAdded) > 0 {
+		sort.Strings(notNamed)
+		sort.Strings(notAdded)
+		return fmt.Errorf("amendment does not match the waiver growth (%s..HEAD): added waiver keys not named by the amendment: %q; amendment keys not added: %q", base, notNamed, notAdded)
+	}
+	fmt.Printf("waiver growth sanctioned by amendment: %d added, %d removed, %d amendment row(s) (%s..HEAD)\n", addedCount, removedCount, len(amendAddedRows), base)
+	return nil
+}
+
+// gitDiff returns the unified=0 diff of one file between base and HEAD inside dir.
+func gitDiff(dir, base, file string) (string, error) {
+	cmd := exec.Command("git", "-C", dir, "diff", "--unified=0", base+"..HEAD", "--", file)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git diff %s..HEAD -- %s: %w: %s", base, file, err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
+// fileAtRef returns one file's content at a git ref inside dir.
+func fileAtRef(dir, file, ref string) (string, error) {
+	out, err := exec.Command("git", "-C", dir, "show", ref+":"+file).Output()
+	if err != nil {
+		return "", fmt.Errorf("git show %s:%s: %w", ref, file, err)
+	}
+	return string(out), nil
+}
+
+// splitDiffDataRows returns the added and removed data-row bodies of a unified=0 diff.
+func splitDiffDataRows(diff string) (added, removed []string) {
+	for _, line := range strings.Split(diff, "\n") {
+		switch {
+		case isDiffMeta(line):
+			continue
+		case strings.HasPrefix(line, "+"):
+			if isDataRow(line[1:]) {
+				added = append(added, line[1:])
+			}
+		case strings.HasPrefix(line, "-"):
+			if isDataRow(line[1:]) {
+				removed = append(removed, line[1:])
+			}
+		}
+	}
+	return added, removed
+}
+
+// dataRowsOf returns the data rows (not blank, comment or limit) of one file's content.
+func dataRowsOf(content string) []string {
+	var rows []string
+	for _, line := range strings.Split(content, "\n") {
+		if isDataRow(line) {
+			rows = append(rows, line)
+		}
+	}
+	return rows
+}
+
+// waiverKey renders the waiver key of three raw columns: path, symbol, construct.
+func waiverKey(path, symbol, construct string) string {
+	return strings.TrimSpace(path) + "\t" + strings.TrimSpace(symbol) + "\t" + strings.TrimSpace(construct)
+}
+
+// keySet returns the waiver key of each data-row body. A waiver row's key is its first three
+// columns; an amendment row's key columns are trimmed by the caller into the same triple.
+func keySet(rows []string) map[string]struct{} {
+	keys := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		fields := strings.Split(row, "\t")
+		for len(fields) < 3 {
+			fields = append(fields, "")
+		}
+		keys[waiverKey(fields[0], fields[1], fields[2])] = struct{}{}
+	}
+	return keys
+}
+
+// amendmentKeySet returns the waiver key of each amendment data row. An amendment row's key
+// columns are path, symbol and construct — after the date and approval columns.
+func amendmentKeySet(rows []string) map[string]struct{} {
+	keys := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		fields := strings.Split(row, "\t")
+		for len(fields) < 5 {
+			fields = append(fields, "")
+		}
+		keys[waiverKey(fields[2], fields[3], fields[4])] = struct{}{}
+	}
+	return keys
+}
+
+// unpairedAmendRemovals returns the first removed amendment key, sorted for determinism, that is
+// not paired with the removal of the same waiver key in the same change; empty when every removal
+// is paired.
+func unpairedAmendRemovals(amendRemovedRows []string, removedWaiverKeys map[string]struct{}) string {
+	var unpaired []string
+	for key := range amendmentKeySet(amendRemovedRows) {
+		if _, ok := removedWaiverKeys[key]; !ok {
+			unpaired = append(unpaired, key)
+		}
+	}
+	if len(unpaired) == 0 {
+		return ""
+	}
+	sort.Strings(unpaired)
+	return unpaired[0]
 }

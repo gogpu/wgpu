@@ -1,0 +1,17 @@
+# Public-layer waiver amendments. An amendment is the ONLY way the waiver list
+# (publiclayer_allow.txt) may grow: the set of waiver keys ADDED by one change must equal the
+# set of keys NAMED by the amendment rows added in that same change. The rule is fail-closed in
+# both directions — a waiver added without a matching amendment fails, and an amendment row
+# without its waiver fails. A key is sanctioned once: it may appear in one amendment only, and
+# every named key must exist in the waiver list at HEAD (a stale amendment is a failure).
+#
+# One data row per sanctioned key, tab-separated:
+#
+#   date <TAB> approval <TAB> path <TAB> symbol <TAB> construct <TAB> note
+#
+# `date` is the amendment's date (YYYY-MM-DD); `approval` records who approved it and when
+# (free text, never empty); path, symbol and construct are the waiver key, exactly as in
+# publiclayer_allow.txt. The tool that enforces this (tools/waiveraudit) runs in CI on every
+# pull request and on every push to the default branch.
+#
+# No data rows yet: the first amendment lands together with the waiver growth it sanctions.
