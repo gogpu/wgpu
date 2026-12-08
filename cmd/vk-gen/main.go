@@ -1213,14 +1213,18 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 
 	// Call ffi.CallFunction with goffi error checking (VK-002).
 	// goffi v0.6.0 returns (syscall.Errno, error); errno unused for Vulkan (VkResult is the API error).
-	// goffi returns zeros on nil function pointer — no crash, no error —
-	// which produces false VK_SUCCESS with null output handles (gogpu#119).
+	// A nil function pointer was once a silent zero (gogpu#119: false VK_SUCCESS with null output
+	// handles); goffi v0.6.8 rejects it (ffi.go:325, InvalidCallInterfaceError), so the Tier-1 error
+	// check below already fails closed. The explicit guard emitted first is belt-and-braces: it keeps
+	// the failure at the binding regardless of the FFI layer's internals.
 	resultPtr := "nil"
 	if hasReturn {
 		resultPtr = "unsafe.Pointer(&result)"
 	}
 	if returnType == "VkResult" {
-		// Tier 1 (ADR-049): VkResult functions — check FFI transport error, then API result.
+		// Tier 1 (ADR-049): VkResult functions — refuse a missing proc, then check the FFI
+		// transport error, then the API result.
+		fmt.Fprintf(f, "\tif c.%s == nil {\n\t\treturn ErrorInitializationFailed\n\t}\n", goFieldName)
 		fmt.Fprintf(f, "\tif _, err := ffi.CallFunction(&%s, c.%s, %s, args[:]); err != nil {\n", callInterface, goFieldName, resultPtr)
 		fmt.Fprintln(f, "\t\treturn ErrorInitializationFailed")
 		fmt.Fprintln(f, "\t}")

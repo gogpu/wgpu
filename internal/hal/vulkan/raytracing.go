@@ -197,6 +197,11 @@ func (d *Device) getBufferDeviceAddress(buffer hal.Buffer) uint64 {
 // Allocates a VkBuffer as backing store, then creates the VkAccelerationStructureKHR on top.
 // Reference: Rust wgpu-hal device.rs:2794-2907.
 func (d *Device) CreateAccelerationStructure(desc *hal.AccelerationStructureDescriptor) (hal.AccelerationStructure, error) {
+	if !d.rayQuery {
+		// Defense in depth: every public path is already gated by the core feature check, and this
+		// keeps a device created without FeatureRayQuery from ever reaching an AS driver proc.
+		return nil, fmt.Errorf("vulkan: acceleration structures require FeatureRayQuery enabled at device creation")
+	}
 	if desc == nil {
 		return nil, fmt.Errorf("vulkan: acceleration structure descriptor is nil")
 	}
@@ -292,6 +297,9 @@ func (d *Device) CreateAccelerationStructure(desc *hal.AccelerationStructureDesc
 // DestroyAccelerationStructure destroys an acceleration structure and its backing resources.
 // Reference: Rust wgpu-hal device.rs:2909-2938.
 func (d *Device) DestroyAccelerationStructure(as hal.AccelerationStructure) {
+	if !d.rayQuery {
+		return // nothing can have been created on a device without the feature
+	}
 	vkAS, ok := as.(*AccelerationStructure)
 	if !ok || vkAS == nil {
 		return
@@ -315,6 +323,11 @@ func (d *Device) DestroyAccelerationStructure(as hal.AccelerationStructure) {
 // GetAccelerationStructureBuildSizes returns the sizes needed for building an AS.
 // Reference: Rust wgpu-hal device.rs:2623-2771.
 func (d *Device) GetAccelerationStructureBuildSizes(desc *hal.GetAccelerationStructureBuildSizesDescriptor) hal.AccelerationStructureBuildSizes {
+	if !d.rayQuery {
+		// The zero sizes are unreachable as an input to a build on a gated device: Create refuses
+		// without the feature, so nothing gets sized for a device that cannot build it.
+		return hal.AccelerationStructureBuildSizes{}
+	}
 	if desc == nil || desc.Entries == nil {
 		return hal.AccelerationStructureBuildSizes{}
 	}
@@ -464,6 +477,11 @@ func (d *Device) buildGeometryInfosForSizeQuery(
 // GetAccelerationStructureDeviceAddress returns the GPU device address of an AS.
 // Reference: Rust wgpu-hal device.rs:2773-2792.
 func (d *Device) GetAccelerationStructureDeviceAddress(as hal.AccelerationStructure) uint64 {
+	if !d.rayQuery {
+		// The zero cannot reach a build: the public RT layer (#452) gates every build path on
+		// FeatureRayQuery — the same condition this device was opened without.
+		return 0
+	}
 	vkAS, ok := as.(*AccelerationStructure)
 	if !ok || vkAS == nil {
 		return 0
@@ -528,6 +546,9 @@ func (d *Device) TlasInstanceToBytes(instance hal.TlasInstance) []byte {
 // Batched to match vkCmdBuildAccelerationStructuresKHR.
 // Reference: Rust wgpu-hal command.rs:545-764.
 func (e *CommandEncoder) BuildAccelerationStructures(descriptors []hal.BuildAccelerationStructureDescriptor) {
+	if e.device == nil || !e.device.rayQuery {
+		return // defense in depth: no cmd*BuildAccelerationStructuresKHR on a non-RT device
+	}
 	if e.active == 0 || len(descriptors) == 0 {
 		return
 	}
@@ -783,6 +804,9 @@ func (e *CommandEncoder) PlaceAccelerationStructureBarrier(barrier hal.Accelerat
 // CopyAccelerationStructure copies or compacts an acceleration structure.
 // Reference: Rust wgpu-hal uses vkCmdCopyAccelerationStructureKHR.
 func (e *CommandEncoder) CopyAccelerationStructure(src, dst hal.AccelerationStructure, copyMode gputypes.AccelerationStructureCopyMode) {
+	if e.device == nil || !e.device.rayQuery {
+		return // defense in depth: no cmd*CopyAccelerationStructureKHR on a non-RT device
+	}
 	if e.active == 0 {
 		return
 	}
@@ -811,6 +835,9 @@ func (e *CommandEncoder) CopyAccelerationStructure(src, dst hal.AccelerationStru
 // property, then copies the result to the destination buffer.
 // Reference: Rust wgpu-hal command.rs:473-512.
 func (e *CommandEncoder) ReadAccelerationStructureCompactSize(as hal.AccelerationStructure, buffer hal.Buffer, offset uint64) {
+	if e.device == nil || !e.device.rayQuery {
+		return // defense in depth: no cmd*WriteAccelerationStructuresPropertiesKHR on a non-RT device
+	}
 	if e.active == 0 {
 		return
 	}

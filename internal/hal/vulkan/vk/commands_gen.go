@@ -5791,6 +5791,9 @@ func (c *Commands) CreateAccelerationStructureKHR(device Device, pCreateInfo *Ac
 		unsafe.Pointer(&pAllocator),
 		unsafe.Pointer(&pAccelerationStructure),
 	}
+	if c.createAccelerationStructureKHR == nil {
+		return ErrorInitializationFailed
+	}
 	if _, err := ffi.CallFunction(&SigResultHandlePtrPtrPtr, c.createAccelerationStructureKHR, unsafe.Pointer(&result), args[:]); err != nil {
 		return ErrorInitializationFailed
 	}
