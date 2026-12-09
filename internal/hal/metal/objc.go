@@ -837,6 +837,7 @@ func getCompletedHandlerBlockInvoke() uintptr {
 				return 0
 			}
 			blockID := val.(uint64)
+			blockPtrToID.Delete(blockPtr)
 
 			hal.Logger().Debug("metal: completion handler fired", "blockID", blockID)
 
@@ -939,6 +940,7 @@ func getFrameCompletionBlockInvoke() uintptr {
 				return 0
 			}
 			blockID := val.(uint64)
+			blockPtrToID.Delete(blockPtr)
 
 			hal.Logger().Debug("metal: frame completion fired", "blockID", blockID)
 
@@ -1053,6 +1055,7 @@ func getGPUCompletionBlockInvoke() uintptr {
 				return 0
 			}
 			blockID := val.(uint64)
+			blockPtrToID.Delete(blockPtr)
 
 			hal.Logger().Debug("metal: GPU completion tracking fired", "blockID", blockID)
 
