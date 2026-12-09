@@ -14,7 +14,7 @@ import (
 
 // newTestInstance creates a Vulkan 1.1 instance with the given extensions and
 // loads its commands. It skips the test when no Vulkan driver is available.
-func newTestInstance(t *testing.T, extensions ...string) (*Commands, Instance) {
+func newTestInstance(t testing.TB, extensions ...string) (*Commands, Instance) {
 	t.Helper()
 	if err := Init(); err != nil {
 		t.Skipf("Vulkan not available: %v", err)
@@ -53,7 +53,7 @@ func newTestInstance(t *testing.T, extensions ...string) (*Commands, Instance) {
 // newTestDevice creates a device with one graphics queue on the first physical
 // device that supports all given extensions, and loads its commands. It skips
 // the test when no physical device qualifies.
-func newTestDevice(t *testing.T, c *Commands, instance Instance, extensions ...string) (PhysicalDevice, Device, uint32) {
+func newTestDevice(t testing.TB, c *Commands, instance Instance, extensions ...string) (PhysicalDevice, Device, uint32) {
 	t.Helper()
 	var count uint32
 	c.EnumeratePhysicalDevices(instance, &count, nil)
