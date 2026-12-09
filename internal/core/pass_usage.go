@@ -125,6 +125,9 @@ func (s *passUsageScope) addTexture(use BindGroupTextureUse) error {
 // withTextureLabel puts texture's label in err if err is a texture usage
 // conflict, so its message names the texture, and returns err.
 func withTextureLabel(err error, texture *Texture) error {
+	if err == nil {
+		return nil // errors.As below heap-allocates &conflict on every call
+	}
 	var conflict *track.TextureUsageConflictError
 	if errors.As(err, &conflict) {
 		conflict.Label = texture.Label()
