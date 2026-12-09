@@ -8,7 +8,6 @@ package dx12
 import (
 	"crypto/sha256"
 	"fmt"
-	"log/slog"
 	"math"
 	"os"
 	"runtime"
@@ -2663,7 +2662,7 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 	pso, err := d.createGraphicsPSO(psoDesc, cacheKey, cachedBlob)
 	d.DrainDebugMessages() // Check for validation warnings/errors during PSO creation
 	if err != nil {
-		slog.Error("dx12: CreateGraphicsPipelineState failed",
+		hal.Logger().Error("dx12: CreateGraphicsPipelineState failed",
 			"label", desc.Label,
 			"vs", desc.Vertex.EntryPoint,
 			"fs", func() string {
@@ -2814,7 +2813,7 @@ func (d *Device) CreateComputePipeline(desc *hal.ComputePipelineDescriptor) (hal
 	pso, err := d.createComputePSO(&psoDesc, cacheKey, cachedBlob)
 	d.DrainDebugMessages() // Check for validation warnings/errors during PSO creation
 	if err != nil {
-		slog.Error("dx12: CreateComputePipelineState failed",
+		hal.Logger().Error("dx12: CreateComputePipelineState failed",
 			"label", desc.Label,
 			"entryPoint", desc.Compute.EntryPoint,
 			"err", err,

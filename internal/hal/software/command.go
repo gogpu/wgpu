@@ -1075,7 +1075,7 @@ func (r *RenderPassEncoder) drawIndirect(buffer hal.Buffer, offset uint64, drawC
 	for i := range uint64(drawCount) {
 		args, ok := readIndirectArgs(buffer, offset+i*drawIndirectRecordSize, 4)
 		if !ok {
-			slog.Warn("software: DrawIndirect record outside the buffer", "offset", offset+i*drawIndirectRecordSize)
+			hal.Logger().Warn("software: DrawIndirect record outside the buffer", "offset", offset+i*drawIndirectRecordSize)
 			return
 		}
 		r.draw(gputypes.DrawArgs{
@@ -1098,7 +1098,7 @@ func (r *RenderPassEncoder) drawIndexedIndirect(buffer hal.Buffer, offset uint64
 	for i := range uint64(drawCount) {
 		args, ok := readIndirectArgs(buffer, offset+i*drawIndexedIndirectRecordSize, 5)
 		if !ok {
-			slog.Warn("software: DrawIndexedIndirect record outside the buffer", "offset", offset+i*drawIndexedIndirectRecordSize)
+			hal.Logger().Warn("software: DrawIndexedIndirect record outside the buffer", "offset", offset+i*drawIndexedIndirectRecordSize)
 			return
 		}
 		r.drawIndexed(gputypes.DrawIndexedArgs{
@@ -1193,13 +1193,13 @@ func (c *ComputePassEncoder) Dispatch(x, y, z uint32) {
 //  5. Storage buffer writes are reflected in-place through shared []byte slices.
 func (c *ComputePassEncoder) dispatch(x, y, z uint32) {
 	if c.pipeline == nil {
-		slog.Warn("software: ComputePassEncoder.Dispatch called without a pipeline set")
+		hal.Logger().Warn("software: ComputePassEncoder.Dispatch called without a pipeline set")
 		return
 	}
 
 	parsedModule := c.pipeline.module
 	if parsedModule == nil {
-		slog.Warn("software: ComputePassEncoder.Dispatch: pipeline has no parsed SPIR-V module")
+		hal.Logger().Warn("software: ComputePassEncoder.Dispatch: pipeline has no parsed SPIR-V module")
 		return
 	}
 
@@ -1208,13 +1208,13 @@ func (c *ComputePassEncoder) dispatch(x, y, z uint32) {
 	// Build the execution context with the resources of all bind groups.
 	ctx := bindGroupExecutionContext(&c.bindGroups)
 
-	slog.Debug("software: ComputePassEncoder.Dispatch",
+	hal.Logger().Debug("software: ComputePassEncoder.Dispatch",
 		"entryPoint", entryPoint,
 		"workgroups", fmt.Sprintf("(%d,%d,%d)", x, y, z),
 	)
 
 	if err := parsedModule.DispatchCompute(entryPoint, ctx, x, y, z); err != nil {
-		slog.Error("software: compute dispatch failed", "error", err)
+		hal.Logger().Error("software: compute dispatch failed", "error", err)
 	}
 }
 
@@ -1226,7 +1226,7 @@ func (c *ComputePassEncoder) DispatchIndirect(buffer hal.Buffer, offset uint64) 
 	c.enc.record(func() {
 		args, ok := readIndirectArgs(buffer, offset, 3)
 		if !ok {
-			slog.Warn("software: DispatchIndirect arguments outside the buffer", "offset", offset)
+			hal.Logger().Warn("software: DispatchIndirect arguments outside the buffer", "offset", offset)
 			return
 		}
 		c.dispatch(args[0], args[1], args[2])

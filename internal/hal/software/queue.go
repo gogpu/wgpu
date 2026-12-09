@@ -5,7 +5,6 @@ package software
 import (
 	"fmt"
 	"image"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -139,7 +138,7 @@ func (q *Queue) Present(surface hal.Surface, texture hal.SurfaceTexture, damageR
 		if w == 0 || h == 0 {
 			return nil
 		}
-		slog.Debug("software: Present",
+		hal.Logger().Debug("software: Present",
 			"tex_w", w, "tex_h", h,
 			"surface_w", s.width, "surface_h", s.height,
 			"damageRects", len(damageRects))

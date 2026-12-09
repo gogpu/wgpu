@@ -3,7 +3,6 @@
 package resource
 
 import (
-	"log/slog"
 	"runtime"
 	"sync/atomic"
 
@@ -341,7 +340,7 @@ func (g *BindGroup) armCleanup(label string) {
 		if !ref.released.CompareAndSwap(false, true) {
 			return
 		}
-		slog.Warn("wgpu: BindGroup released by GC (missing explicit Release)", "label", ref.label)
+		hal.Logger().Warn("wgpu: BindGroup released by GC (missing explicit Release)", "label", ref.label)
 		if ref.ref != nil {
 			ref.ref.Drop()
 		}
