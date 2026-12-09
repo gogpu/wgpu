@@ -5,7 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.35.7] - 2026-12-09
+
+### Changed
+
+- **Dependency: naga v0.22.8** (dependency update, PATCH). Bug-fix release of the shader compiler, built and tested
+  against the full wgpu suite and the GPU readback corpus on the release commit; no public-surface change and no
+  go-line change (wgpu stays `go 1.25.0`, x/sys stays v0.47.0).
 
 ### Fixed
 
