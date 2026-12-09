@@ -47,9 +47,9 @@ type lateBufferBinding struct {
 // Matches Rust wgpu-core's EntryPayload (command/bind.rs).
 type binderPayload struct {
 	group *resource.BindGroup
-	// dynamicOffsets is a copy of the offsets given to SetBindGroup. Every
-	// assignment allocates a new slice: a backend may keep the slice it was
-	// bound with until the command buffer is played back (GLES records it).
+	// dynamicOffsets is a copy of the offsets given to SetBindGroup. Its
+	// backing array is reused across assignments; a backend that keeps the
+	// slice past SetBindGroup (GLES records it) must clone it.
 	dynamicOffsets             []uint32
 	lateBufferBindings         []lateBufferBinding
 	lateBindingsEffectiveCount int
@@ -57,7 +57,7 @@ type binderPayload struct {
 
 func (p *binderPayload) reset() {
 	p.group = nil
-	p.dynamicOffsets = nil
+	p.dynamicOffsets = p.dynamicOffsets[:0]
 	p.lateBufferBindings = p.lateBufferBindings[:0]
 	p.lateBindingsEffectiveCount = 0
 }
@@ -159,10 +159,7 @@ func (b *Binder) SetGroup(index uint32, group *resource.BindGroup, offsets []uin
 	b.assignBindGroup(index, group)
 	payload := &b.payloads[index]
 	payload.group = group
-	payload.dynamicOffsets = nil
-	if len(offsets) > 0 {
-		payload.dynamicOffsets = append([]uint32(nil), offsets...)
-	}
+	payload.dynamicOffsets = append(payload.dynamicOffsets[:0], offsets...)
 }
 
 // isValid reports whether slot i holds a group compatible with the layout
