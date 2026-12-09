@@ -8,6 +8,7 @@ package gles
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"unsafe"
 
 	"github.com/gogpu/gputypes"
@@ -667,7 +668,7 @@ func (e *CommandEncoder) setBindGroup(index uint32, bg *BindGroup, offsets []uin
 	e.commands = append(e.commands, &SetBindGroupCommand{
 		index:                   index,
 		group:                   bg,
-		dynamicOffsets:          offsets,
+		dynamicOffsets:          slices.Clone(offsets), // played back later; the caller reuses offsets
 		maxTextureUnits:         e.maxTextureUnits,
 		depthStencilTextureMode: e.depthStencilTextureMode,
 		groupInfos:              groupInfos,
