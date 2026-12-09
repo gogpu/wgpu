@@ -722,7 +722,15 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	if err != nil {
 		return nil, fmt.Errorf("metal: failed to compile to MSL: %w", shaderir.BackendError(err))
 	}
-	if info.RequiresSizesBuffer && len(out.sizesBindings) == 0 {
+	// naga reports RequiresSizesBuffer for the whole module (any global with
+	// a runtime-sized array), not for the entry point written, so a stage
+	// without a sizes slot may see it set: a vertex function sharing a module
+	// with a fragment function that reads a fragment-only runtime array
+	// (#472). Such a stage needs no sizes; an entry point that does use a
+	// runtime array without a slot is refused by naga itself, which then
+	// finds no binding for the array or its sizes buffer. The check stands
+	// only where a slot was reserved, as it did before per-stage layouts.
+	if info.RequiresSizesBuffer && stageLayout.SizesSlot >= 0 && len(out.sizesBindings) == 0 {
 		return nil, fmt.Errorf("metal: shader requires a buffer sizes argument but no runtime-sized array binding was found")
 	}
 	out.entrypointNames = info.EntryPointNames
