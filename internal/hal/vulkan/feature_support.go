@@ -112,6 +112,11 @@ type extendedFeatureSupport struct {
 	sizeControl *vk.PhysicalDeviceSubgroupSizeControlFeatures
 	integerDot  *vk.PhysicalDeviceShaderIntegerDotProductFeatures
 	demote      *vk.PhysicalDeviceShaderDemoteToHelperInvocationFeatures
+	// drawIndirectCount is VkPhysicalDeviceVulkan12Features::drawIndirectCount,
+	// read on Vulkan 1.2 and later. The vkCmdDraw*IndirectCount commands are
+	// core in 1.2 but may only be called when this optional feature is
+	// enabled (VUID-vkCmdDrawIndirectCount-None-04445).
+	drawIndirectCount bool
 	// subgroup is VkPhysicalDeviceSubgroupProperties, read through
 	// vkGetPhysicalDeviceProperties2 on Vulkan 1.1 and later.
 	subgroup *vk.PhysicalDeviceSubgroupProperties
@@ -299,6 +304,11 @@ func (s *extendedFeatureSupport) webGPUFeatures(family vk.QueueFamilyProperties)
 	if family.TimestampValidBits >= minTimestampValidBits {
 		result |= gputypes.Features(gputypes.FeatureTimestampQuery)
 	}
+	// Rust wgpu-hal offers MULTI_DRAW_INDIRECT_COUNT from the Vulkan 1.2
+	// drawIndirectCount feature, not from the API version alone.
+	if s.drawIndirectCount {
+		result |= gputypes.Features(gputypes.FeatureMultiDrawIndirectCount)
+	}
 	return result | s.shaderCapabilityFeatures()
 }
 
@@ -326,6 +336,22 @@ func (s *extendedFeatureSupport) shaderCapabilityFeatures() gputypes.Features {
 	set(gputypes.FeatureShaderDrawIndex, s.drawParameters())
 	set(gputypes.FeatureRayQuery, s.rayQuery())
 	return result | s.subgroupFeatures()
+}
+
+// queryDrawIndirectCount reads VkPhysicalDeviceVulkan12Features::drawIndirectCount
+// on a Vulkan 1.2 device, in its own query: the Vulkan 1.2 struct repeats
+// members of structs chained above.
+func (i *Instance) queryDrawIndirectCount(device vk.PhysicalDevice, s *extendedFeatureSupport) bool {
+	if s.apiVersion < vkMakeVersion(1, 2, 0) {
+		return false
+	}
+	vulkan12 := vk.PhysicalDeviceVulkan12Features{SType: vk.StructureTypePhysicalDeviceVulkan12Features}
+	features2 := vk.PhysicalDeviceFeatures2{
+		SType: vk.StructureTypePhysicalDeviceFeatures2,
+		PNext: (*uintptr)(unsafe.Pointer(&vulkan12)),
+	}
+	i.cmds.GetPhysicalDeviceFeatures2(device, &features2)
+	return vulkan12.DrawIndirectCount != 0
 }
 
 // extendedWebGPUFeatures returns the features decided by the pNext feature
@@ -451,6 +477,7 @@ func (i *Instance) queryExtendedFeatures(device vk.PhysicalDevice, props *vk.Phy
 	if features2.PNext != nil {
 		i.cmds.GetPhysicalDeviceFeatures2(device, &features2)
 	}
+	s.drawIndirectCount = i.queryDrawIndirectCount(device, s)
 	s.subgroup = i.subgroupProperties(device, s)
 	s.asProperties = i.accelerationStructureProperties(device, s)
 	return s
@@ -599,6 +626,8 @@ func (s *extendedFeatureSupport) enable(c *deviceFeatureChain, requested gputype
 	// Vulkan 1.2, so bufferDeviceAddress always goes in the Vulkan 1.2 struct.
 	rayQuery := requested.Contains(gputypes.FeatureRayQuery)
 	vulkan12 := s.apiVersion >= vkMakeVersion(1, 2, 0)
+	drawIndirectCount := vulkan12 && s.drawIndirectCount &&
+		requested.Contains(gputypes.FeatureMultiDrawIndirectCount)
 
 	c.core = s.core
 	c.core.GeometryShader = boolToVk(requested.Contains(gputypes.FeaturePrimitiveIndex))
@@ -612,8 +641,9 @@ func (s *extendedFeatureSupport) enable(c *deviceFeatureChain, requested gputype
 		*tail = (*uintptr)(ptr)
 		tail = next
 	}
-	if timelineSemaphore || (vulkan12 && (f16 || int64Atomics || rayQuery)) {
+	if timelineSemaphore || drawIndirectCount || (vulkan12 && (f16 || int64Atomics || rayQuery)) {
 		c.vulkan12.TimelineSemaphore = boolToVk(timelineSemaphore)
+		c.vulkan12.DrawIndirectCount = boolToVk(drawIndirectCount)
 		c.vulkan12.BufferDeviceAddress = boolToVk(vulkan12 && rayQuery)
 		c.vulkan12.ShaderFloat16 = boolToVk(vulkan12 && f16)
 		c.vulkan12.ShaderBufferInt64Atomics = boolToVk(vulkan12 && int64Atomics)
