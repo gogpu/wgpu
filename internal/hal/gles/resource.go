@@ -387,6 +387,7 @@ type RenderPipeline struct {
 	frontFace         gputypes.FrontFace
 	depthStencil      *hal.DepthStencilState
 	multisample       gputypes.MultisampleState
+	unclippedDepth    bool // Primitive.UnclippedDepth: GL_DEPTH_CLAMP
 
 	// Per-target blend and write mask state for MRT.
 	// Matches Rust wgpu-hal GLES RenderPipeline.color_targets (mod.rs:798).

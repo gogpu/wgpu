@@ -45,6 +45,14 @@ const (
 	SCISSOR_TEST = 0x0C11
 	STENCIL_TEST = 0x0B90
 
+	// Capabilities of the render pipeline state: polygon offset, multisample
+	// coverage, primitive restart and depth clamp.
+	POLYGON_OFFSET_FILL           = 0x8037
+	SAMPLE_ALPHA_TO_COVERAGE      = 0x809E
+	SAMPLE_MASK                   = 0x8E51
+	PRIMITIVE_RESTART_FIXED_INDEX = 0x8D69
+	DEPTH_CLAMP                   = 0x864F
+
 	// FRAMEBUFFER_SRGB enables the sRGB encode of writes and blends to sRGB
 	// attachments on desktop GL (3.0 core). OpenGL ES always encodes and has
 	// no such capability.

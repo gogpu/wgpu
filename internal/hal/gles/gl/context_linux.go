@@ -756,7 +756,16 @@ type Context struct {
 	glBlendFuncSeparate     unsafe.Pointer
 	glBlendEquation         unsafe.Pointer
 	glBlendEquationSeparate unsafe.Pointer
-	glBlendColor            unsafe.Pointer
+	// Optional, checked before use: per-draw-buffer state (GL 4.0, ES 3.2),
+	// polygon offset and the sample mask (GL 3.2, ES 3.1).
+	glEnablei                unsafe.Pointer
+	glDisablei               unsafe.Pointer
+	glColorMaski             unsafe.Pointer
+	glBlendFuncSeparatei     unsafe.Pointer
+	glBlendEquationSeparatei unsafe.Pointer
+	glPolygonOffset          unsafe.Pointer
+	glSampleMaski            unsafe.Pointer
+	glBlendColor             unsafe.Pointer
 
 	// Depth/Stencil
 	glDepthFunc           unsafe.Pointer
@@ -995,6 +1004,13 @@ func (c *Context) Load(getProcAddr ProcAddressFunc) error {
 	c.glBlendFuncSeparate = getProcAddr("glBlendFuncSeparate")
 	c.glBlendEquation = getProcAddr("glBlendEquation")
 	c.glBlendEquationSeparate = getProcAddr("glBlendEquationSeparate")
+	c.glEnablei = getProcAddr("glEnablei")
+	c.glDisablei = getProcAddr("glDisablei")
+	c.glColorMaski = getProcAddr("glColorMaski")
+	c.glBlendFuncSeparatei = getProcAddr("glBlendFuncSeparatei")
+	c.glBlendEquationSeparatei = getProcAddr("glBlendEquationSeparatei")
+	c.glPolygonOffset = getProcAddr("glPolygonOffset")
+	c.glSampleMaski = getProcAddr("glSampleMaski")
 	c.glBlendColor = getProcAddr("glBlendColor")
 
 	// Depth/Stencil
@@ -2386,6 +2402,102 @@ func (c *Context) BlendEquationSeparate(modeRGB, modeAlpha uint32) {
 		unsafe.Pointer(&modeAlpha),
 	}
 	_, _ = ffi.CallFunction(&cifVoid2UU, c.glBlendEquationSeparate, nil, args[:])
+}
+
+// SupportsIndexedDrawBufferState reports whether blend state and the color
+// mask can be set per draw buffer (GL 4.0+, ES 3.2+).
+func (c *Context) SupportsIndexedDrawBufferState() bool {
+	return c.glEnablei != nil && c.glDisablei != nil && c.glColorMaski != nil &&
+		c.glBlendFuncSeparatei != nil && c.glBlendEquationSeparatei != nil
+}
+
+// Enablei enables a capability for one draw buffer. No-op if not supported.
+func (c *Context) Enablei(capability, index uint32) {
+	if c.glEnablei == nil {
+		return
+	}
+	args := [2]unsafe.Pointer{unsafe.Pointer(&capability), unsafe.Pointer(&index)}
+	_, _ = ffi.CallFunction(&cifVoid2UU, c.glEnablei, nil, args[:])
+}
+
+// Disablei disables a capability for one draw buffer. No-op if not supported.
+func (c *Context) Disablei(capability, index uint32) {
+	if c.glDisablei == nil {
+		return
+	}
+	args := [2]unsafe.Pointer{unsafe.Pointer(&capability), unsafe.Pointer(&index)}
+	_, _ = ffi.CallFunction(&cifVoid2UU, c.glDisablei, nil, args[:])
+}
+
+// ColorMaski sets the color write mask of one draw buffer. No-op if not
+// supported.
+func (c *Context) ColorMaski(index uint32, r, g, b, a bool) {
+	if c.glColorMaski == nil {
+		return
+	}
+	var rv, gv, bv uint32
+	if r {
+		rv = 1
+	}
+	if g {
+		gv = 1
+	}
+	if b {
+		bv = 1
+	}
+	var av int32 // the call signature's fifth word is an int32
+	if a {
+		av = 1
+	}
+	args := [5]unsafe.Pointer{
+		unsafe.Pointer(&index), unsafe.Pointer(&rv), unsafe.Pointer(&gv), unsafe.Pointer(&bv), unsafe.Pointer(&av),
+	}
+	_, _ = ffi.CallFunction(&cifVoid5FBO, c.glColorMaski, nil, args[:])
+}
+
+// BlendFuncSeparatei sets the blend factors of one draw buffer. No-op if not
+// supported.
+func (c *Context) BlendFuncSeparatei(index, srcRGB, dstRGB, srcAlpha, dstAlpha uint32) {
+	if c.glBlendFuncSeparatei == nil {
+		return
+	}
+	da := int32(dstAlpha)
+	args := [5]unsafe.Pointer{
+		unsafe.Pointer(&index), unsafe.Pointer(&srcRGB), unsafe.Pointer(&dstRGB), unsafe.Pointer(&srcAlpha), unsafe.Pointer(&da),
+	}
+	_, _ = ffi.CallFunction(&cifVoid5FBO, c.glBlendFuncSeparatei, nil, args[:])
+}
+
+// BlendEquationSeparatei sets the blend equations of one draw buffer. No-op if
+// not supported.
+func (c *Context) BlendEquationSeparatei(index, modeRGB, modeAlpha uint32) {
+	if c.glBlendEquationSeparatei == nil {
+		return
+	}
+	args := [3]unsafe.Pointer{unsafe.Pointer(&index), unsafe.Pointer(&modeRGB), unsafe.Pointer(&modeAlpha)}
+	_, _ = ffi.CallFunction(&cifVoid3, c.glBlendEquationSeparatei, nil, args[:])
+}
+
+// PolygonOffset sets the scale and units of the depth offset of filled
+// polygons. No-op if not supported.
+func (c *Context) PolygonOffset(factor, units float32) {
+	if c.glPolygonOffset == nil {
+		return
+	}
+	args := [2]unsafe.Pointer{unsafe.Pointer(&factor), unsafe.Pointer(&units)}
+	_, _ = ffi.CallFunction(&cifVoid2Float, c.glPolygonOffset, nil, args[:])
+}
+
+// SupportsSampleMask reports whether glSampleMaski exists (GL 3.2+, ES 3.1+).
+func (c *Context) SupportsSampleMask() bool { return c.glSampleMaski != nil }
+
+// SampleMaski sets one word of the sample mask. No-op if not supported.
+func (c *Context) SampleMaski(maskNumber, mask uint32) {
+	if c.glSampleMaski == nil {
+		return
+	}
+	args := [2]unsafe.Pointer{unsafe.Pointer(&maskNumber), unsafe.Pointer(&mask)}
+	_, _ = ffi.CallFunction(&cifVoid2UU, c.glSampleMaski, nil, args[:])
 }
 
 // BlendColor sets the constant blend color.

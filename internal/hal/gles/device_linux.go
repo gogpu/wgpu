@@ -709,6 +709,7 @@ func (d *Device) CreateRenderPipeline(desc *RenderPipelineDescriptor) (hal.Rende
 		frontFace:         desc.Primitive.FrontFace,
 		depthStencil:      desc.DepthStencil,
 		multisample:       desc.Multisample,
+		unclippedDepth:    desc.Primitive.UnclippedDepth,
 		colorTargets:      colorTargets,
 		vertexBuffers:     desc.Vertex.Buffers,
 		// -1 when the vertex shader reads no instance_index or uses
