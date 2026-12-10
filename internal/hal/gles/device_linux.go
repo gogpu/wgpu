@@ -837,15 +837,58 @@ func (d *Device) DestroyComputePipeline(pipeline hal.ComputePipeline) {
 	p.Destroy()
 }
 
-// CreateQuerySet creates a query set.
-// TODO: implement using GL_EXT_disjoint_timer_query for timestamp support.
-func (d *Device) CreateQuerySet(_ *hal.QuerySetDescriptor) (hal.QuerySet, error) {
-	return nil, hal.ErrTimestampsNotSupported
+// CreateQuerySet creates a timestamp query set of GL query objects
+// (glGenQueries; glQueryCounter writes them, ResolveQuerySet reads them back).
+// The adapter offers FeatureTimestampQuery when the context has timer queries
+// (GL_ARB_timer_query, GL 3.3+), so the set must be creatable whenever it is
+// offered. Matches device.go (Windows) and Rust wgpu-hal gles/device.rs
+// create_query_set.
+func (d *Device) CreateQuerySet(desc *hal.QuerySetDescriptor) (hal.QuerySet, error) {
+	if desc == nil {
+		return nil, fmt.Errorf("gles: query set descriptor is nil")
+	}
+	glCtx, err := d.ctx.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer d.ctx.Unlock()
+
+	var target uint32
+	switch desc.Type {
+	case hal.QueryTypeTimestamp:
+		if !glCtx.SupportsTimestampQueries() {
+			return nil, hal.ErrTimestampsNotSupported
+		}
+		target = gl.TIMESTAMP
+	default:
+		return nil, fmt.Errorf("gles: unsupported query type %d", desc.Type)
+	}
+
+	queries := make([]uint32, desc.Count)
+	for i := range queries {
+		q := glCtx.GenQueries(1)
+		if q == 0 {
+			for j := range i {
+				glCtx.DeleteQueries(1, &queries[j])
+			}
+			return nil, fmt.Errorf("gles: failed to create query object %d/%d", i, desc.Count)
+		}
+		queries[i] = q
+	}
+	return &QuerySet{queries: queries, target: target, glCtx: glCtx}, nil
 }
 
-// DestroyQuerySet destroys a query set.
-// Stub — add Lock when GL query objects are implemented.
-func (d *Device) DestroyQuerySet(_ hal.QuerySet) {
+// DestroyQuerySet deletes the set's GL query objects.
+func (d *Device) DestroyQuerySet(qs hal.QuerySet) {
+	q, ok := qs.(*QuerySet)
+	if !ok || q == nil || d.ctx == nil {
+		return
+	}
+	if _, err := d.ctx.Lock(); err != nil {
+		return
+	}
+	defer d.ctx.Unlock()
+	q.Destroy()
 }
 
 // CreateCommandEncoder creates a command encoder.
