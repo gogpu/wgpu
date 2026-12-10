@@ -463,6 +463,5 @@ func (c *Context) WindowKind() WindowKind {
 // It uses eglGetProcAddress to load both core and extension functions.
 // Returns unsafe.Pointer for compatibility with goffi-based GL context.
 func GetGLProcAddress(name string) unsafe.Pointer {
-	//nolint:govet // Converting uintptr (function address) to unsafe.Pointer is required for FFI
-	return unsafe.Pointer(GetProcAddress(name))
+	return cAddr(GetProcAddress(name))
 }

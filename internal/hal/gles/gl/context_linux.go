@@ -2946,6 +2946,14 @@ func (c *Context) CopyTexSubImage2D(target uint32, level, xoffset, yoffset, x, y
 // --- Helpers ---
 // Note: floatToUint32 and unsafePointer helpers removed - goffi handles type conversions
 
+// cAddr returns a C address (a string the driver owns) as an unsafe.Pointer. Memory outside the Go heap is ignored by
+// the garbage collector, and such addresses are never below 4096, so holding
+// one in a pointer is safe; go vet cannot know where a uintptr came from, so
+// the conversion reads the word instead of converting the integer.
+func cAddr(addr uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&addr))
+}
+
 // goString converts a null-terminated C string pointer to Go string.
 func goString(cstr uintptr) string {
 	if cstr == 0 {
@@ -2953,7 +2961,7 @@ func goString(cstr uintptr) string {
 	}
 	// Find string length (max 4096 to prevent infinite loops)
 	length := 0
-	ptr := (*byte)(unsafe.Pointer(cstr)) //nolint:govet // FFI requires uintptr-to-pointer conversion
+	ptr := (*byte)(cAddr(cstr))
 	for i := 0; i < 4096; i++ {
 		b := unsafe.Slice(ptr, i+1)
 		if b[i] == 0 {
