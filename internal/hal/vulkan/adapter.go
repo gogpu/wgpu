@@ -157,7 +157,7 @@ func (a *Adapter) open(requestedQueueFamily *uint32, requested gputypes.Features
 		graphicsFamily:             graphicsFamily,
 		cmds:                       &deviceCmds,
 		supportsMultiDrawIndirect:  a.features.MultiDrawIndirect != 0,
-		supportsDrawIndirectCount:  supportsDrawIndirectCountFeature(a.properties.ApiVersion),
+		supportsDrawIndirectCount:  a.ext.drawIndirectCount && requested.Contains(gputypes.FeatureMultiDrawIndirectCount),
 		maxDrawIndirectCount:       a.properties.Limits.MaxDrawIndirectCount,
 		supportsIncrementalPresent: hasIncrementalPresent,
 		supports2DViewsOf3D:        a.ext.has2DViewsOf3D(),
