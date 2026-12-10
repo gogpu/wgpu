@@ -304,8 +304,12 @@ func (s *extendedFeatureSupport) webGPUFeatures(family vk.QueueFamilyProperties)
 	if family.TimestampValidBits >= minTimestampValidBits {
 		result |= gputypes.Features(gputypes.FeatureTimestampQuery)
 	}
-	// Rust wgpu-hal offers MULTI_DRAW_INDIRECT_COUNT from the Vulkan 1.2
-	// drawIndirectCount feature, not from the API version alone.
+	// The indirect-count draws need the Vulkan 1.2 drawIndirectCount feature
+	// or VK_KHR_draw_indirect_count (VUID-vkCmdDrawIndirectCount-None-04445);
+	// the API version alone does not grant them. Rust wgpu-hal takes the
+	// extension route (vulkan/adapter.rs); this backend already chains the
+	// Vulkan 1.2 feature struct, so it uses the feature. A Vulkan 1.1 device
+	// with only the extension is not offered the feature.
 	if s.drawIndirectCount {
 		result |= gputypes.Features(gputypes.FeatureMultiDrawIndirectCount)
 	}
