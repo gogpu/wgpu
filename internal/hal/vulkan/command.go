@@ -1509,10 +1509,10 @@ func (e *RenderPassEncoder) DrawIndirectCount(
 	maxDrawCount uint32,
 ) {
 	var native vulkanIndirectCountNativeCmd
-	if e.encoder.device.cmdDrawIndirectCount != nil {
-		cmd := e.encoder.device.cmdDrawIndirectCount
+	if e.encoder.device.hasDrawIndirectCount {
+		cmds := e.encoder.device.cmds
 		native = func(cmdBuf vk.CommandBuffer, indirect vk.Buffer, off vk.DeviceSize, count vk.Buffer, countOff vk.DeviceSize, maxCount uint32) {
-			cmd(cmdBuf, indirect, off, count, countOff, maxCount)
+			cmds.CmdDrawIndirectCount(cmdBuf, indirect, off, count, countOff, maxCount, drawIndirectStride)
 		}
 	}
 	e.drawIndirectCount(buffer, offset, countBuffer, countOffset, maxDrawCount, drawIndirectStride, native, vkCmdDrawIndirect)
@@ -1525,10 +1525,10 @@ func (e *RenderPassEncoder) DrawIndexedIndirectCount(
 	maxDrawCount uint32,
 ) {
 	var native vulkanIndirectCountNativeCmd
-	if e.encoder.device.cmdDrawIndexedIndirectCount != nil {
-		cmd := e.encoder.device.cmdDrawIndexedIndirectCount
+	if e.encoder.device.hasDrawIndexedIndirectCount {
+		cmds := e.encoder.device.cmds
 		native = func(cmdBuf vk.CommandBuffer, indirect vk.Buffer, off vk.DeviceSize, count vk.Buffer, countOff vk.DeviceSize, maxCount uint32) {
-			cmd(cmdBuf, indirect, off, count, countOff, maxCount)
+			cmds.CmdDrawIndexedIndirectCount(cmdBuf, indirect, off, count, countOff, maxCount, drawIndexedIndirectStride)
 		}
 	}
 	e.drawIndirectCount(buffer, offset, countBuffer, countOffset, maxDrawCount, drawIndexedIndirectStride, native, vkCmdDrawIndexedIndirect)
