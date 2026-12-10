@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/go-webgpu/goffi v0.6.8
-	github.com/go-webgpu/webgpu v0.5.5
+	github.com/go-webgpu/webgpu v0.5.6
 	github.com/gogpu/gpucontext v0.32.1
 	github.com/gogpu/gputypes v0.9.2
 	github.com/gogpu/naga v0.22.8
