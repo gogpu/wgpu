@@ -444,6 +444,16 @@ jobs:
         WGPU_REQUIRE: "vulkan,vvl"
       run: go test -v -count=1 ./internal/hal/vulkan/vk -run 'TestGeneratedWrappersDoNotAllocate|TestFFICallSurvivesStackMoveDuringCall'
 
+    # No Test leg has a Vulkan driver, so TestDrawIndirectCount skips its
+    # Vulkan path everywhere else. Here it must draw: lavapipe offers
+    # drawIndirectCount, the layer reports a call made without the feature
+    # enabled (VUID-vkCmdDrawIndirectCount-None-04445), and WGPU_REQUIRE
+    # fails the test if no Vulkan device ran the draws.
+    - name: Run the indirect-count draws with Vulkan and the layer required
+      env:
+        WGPU_REQUIRE: "vulkan,vvl"
+      run: go test -v -count=1 ./internal/hal/allbackends/ -run 'TestDrawIndirectCount'
+
   # The same corpus through the DX12 backend on WARP, which every Windows
   # runner enumerates as a DX12 adapter. WGPU_REQUIRE=dx12 fails the job when
   # no DX12 adapter (either shader-compiler variant) is usable instead of

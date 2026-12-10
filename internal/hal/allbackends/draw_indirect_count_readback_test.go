@@ -6,6 +6,7 @@
 package allbackends_test
 
 import (
+	"os"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -22,7 +23,18 @@ import (
 func TestDrawIndirectCount(t *testing.T) {
 	required := gputypes.DownlevelFlagsIndirectExecution | gputypes.DownlevelFlagsBaseVertex
 	feature := gputypes.Features(gputypes.FeatureMultiDrawIndirectCount)
-	forEachBackendAdapterFeatures(t, required, feature, func(t *testing.T, device *wgpu.Device) {
+	// No Test leg of CI has a Vulkan driver, so the Vulkan path runs in the
+	// lavapipe job, which sets WGPU_REQUIRE. Every skip below (no adapter, no
+	// feature) would let that job pass without a single indirect-count draw,
+	// so a run that requires Vulkan fails unless one was checked.
+	vulkanChecked := false
+	defer func() {
+		if !vulkanChecked && (requireSwitch("vulkan") || requireSwitch("vvl")) {
+			t.Errorf("no Vulkan device ran the indirect-count draws, but WGPU_REQUIRE=%q requires Vulkan",
+				os.Getenv("WGPU_REQUIRE"))
+		}
+	}()
+	forEachBackendAdapterFeatures(t, required, feature, func(t *testing.T, backend backendName, device *wgpu.Device) {
 		if !device.Features().ContainsAll(feature) {
 			t.Skip("device lacks MultiDrawIndirectCount")
 		}
@@ -44,6 +56,9 @@ func TestDrawIndirectCount(t *testing.T) {
 		})
 		checkDrawArgsBands(t, got, [drawArgsBands]uint32{drawArgsClear, drawArgsClear,
 			drawArgsRed, drawArgsRed, drawArgsRed, drawArgsRed, drawArgsClear, drawArgsClear})
+		if backend == backendVulkan {
+			vulkanChecked = true
+		}
 	})
 }
 
@@ -51,7 +66,7 @@ func TestDrawIndirectCount(t *testing.T) {
 // also enabling those of the optional features its adapter supports: every
 // backend, on each adapter the two power preferences select.
 func forEachBackendAdapterFeatures(t *testing.T, required gputypes.DownlevelFlags, optional gputypes.Features,
-	fn func(t *testing.T, device *wgpu.Device)) {
+	fn func(t *testing.T, backend backendName, device *wgpu.Device)) {
 	t.Helper()
 	for _, b := range overrideBackends {
 		t.Run(string(b.name), func(t *testing.T) {
@@ -74,7 +89,7 @@ func forEachBackendAdapterFeatures(t *testing.T, required gputypes.DownlevelFlag
 						t.Skipf("%s already checked", adapter)
 					}
 					seen[adapter] = true
-					fn(t, device)
+					fn(t, b.name, device)
 				})
 			}
 		})

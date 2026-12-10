@@ -7,6 +7,7 @@ package vulkan
 
 import (
 	"testing"
+	"unsafe"
 
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/hal/vulkan/vk"
@@ -79,6 +80,78 @@ func TestExtendedFeatureSupportTimestampQuery(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("timestampValidBits %d: TimestampQuery advertised = %v, want %v", tt.validBits, got, tt.want)
 		}
+	}
+}
+
+// TestExtendedFeatureSupportMultiDrawIndirectCount checks that the adapter
+// offers FeatureMultiDrawIndirectCount from the Vulkan 1.2 drawIndirectCount
+// feature and not from the API version: vkCmdDrawIndirectCount is core in
+// 1.2 but may only be called with that feature enabled
+// (VUID-vkCmdDrawIndirectCount-None-04445).
+func TestExtendedFeatureSupportMultiDrawIndirectCount(t *testing.T) {
+	tests := []struct {
+		name string
+		s    extendedFeatureSupport
+		want bool
+	}{
+		{"Vulkan 1.2 with drawIndirectCount", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 2, 0), drawIndirectCount: true}, true},
+		{"Vulkan 1.2 without it", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 2, 0)}, false},
+		{"Vulkan 1.3 without it", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 3, 0)}, false},
+		{"Vulkan 1.1", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 1, 0)}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.s.webGPUFeatures(vk.QueueFamilyProperties{}).Contains(gputypes.FeatureMultiDrawIndirectCount)
+			if got != tt.want {
+				t.Errorf("MultiDrawIndirectCount advertised = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	// The core feature struct alone never grants it, whatever the version.
+	if featuresFromPhysicalDevice(&vk.PhysicalDeviceFeatures{}).Contains(gputypes.FeatureMultiDrawIndirectCount) {
+		t.Error("featuresFromPhysicalDevice offers MultiDrawIndirectCount without the Vulkan 1.2 feature")
+	}
+}
+
+// TestEnableDrawIndirectCount checks that the device create info enables
+// drawIndirectCount in VkPhysicalDeviceVulkan12Features, and chains that
+// struct, exactly when FeatureMultiDrawIndirectCount is requested on a
+// device that supports it.
+func TestEnableDrawIndirectCount(t *testing.T) {
+	requested := gputypes.Features(gputypes.FeatureMultiDrawIndirectCount)
+	tests := []struct {
+		name      string
+		s         extendedFeatureSupport
+		requested gputypes.Features
+		want      bool
+	}{
+		{"requested and supported", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 2, 0), drawIndirectCount: true}, requested, true},
+		{"supported, not requested", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 2, 0), drawIndirectCount: true}, 0, false},
+		{"requested, not supported", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 2, 0)}, requested, false},
+		{"requested on Vulkan 1.1", extendedFeatureSupport{apiVersion: vkMakeVersion(1, 1, 0), drawIndirectCount: true}, requested, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var c deviceFeatureChain
+			pNext, _ := tt.s.enable(&c, tt.requested, false)
+			if got := c.vulkan12.DrawIndirectCount != 0; got != tt.want {
+				t.Errorf("drawIndirectCount enabled = %v, want %v", got, tt.want)
+			}
+			chained := false
+			for p := pNext; p != nil; {
+				header := (*struct {
+					SType vk.StructureType
+					PNext *uintptr
+				})(unsafe.Pointer(p))
+				if header.SType == vk.StructureTypePhysicalDeviceVulkan12Features {
+					chained = true
+				}
+				p = header.PNext
+			}
+			if chained != tt.want {
+				t.Errorf("Vulkan 1.2 feature struct chained = %v, want %v", chained, tt.want)
+			}
+		})
 	}
 }
 
