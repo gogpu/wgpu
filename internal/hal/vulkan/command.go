@@ -1515,7 +1515,7 @@ func (e *RenderPassEncoder) DrawIndirectCount(
 			cmds.CmdDrawIndirectCount(cmdBuf, indirect, off, count, countOff, maxCount, drawIndirectStride)
 		}
 	}
-	e.drawIndirectCount(buffer, offset, countBuffer, countOffset, maxDrawCount, drawIndirectStride, native, vkCmdDrawIndirect)
+	e.drawIndirectCount(buffer, offset, countBuffer, countOffset, maxDrawCount, drawIndirectStride, native)
 }
 
 // DrawIndexedIndirectCount draws indexed primitives using a GPU-provided draw count.
@@ -1531,7 +1531,7 @@ func (e *RenderPassEncoder) DrawIndexedIndirectCount(
 			cmds.CmdDrawIndexedIndirectCount(cmdBuf, indirect, off, count, countOff, maxCount, drawIndexedIndirectStride)
 		}
 	}
-	e.drawIndirectCount(buffer, offset, countBuffer, countOffset, maxDrawCount, drawIndexedIndirectStride, native, vkCmdDrawIndexedIndirect)
+	e.drawIndirectCount(buffer, offset, countBuffer, countOffset, maxDrawCount, drawIndexedIndirectStride, native)
 }
 
 type indexedIndirectCall struct {

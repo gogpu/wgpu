@@ -34,7 +34,7 @@ func TestDrawIndirectCount(t *testing.T) {
 				os.Getenv("WGPU_REQUIRE"))
 		}
 	}()
-	forEachBackendAdapterFeatures(t, required, feature, func(t *testing.T, backend backendName, device *wgpu.Device) {
+	forEachBackendAdapterFeatures(t, required, feature, func(t *testing.T, b overrideBackend, device *wgpu.Device) {
 		if !device.Features().ContainsAll(feature) {
 			t.Skip("device lacks MultiDrawIndirectCount")
 		}
@@ -56,7 +56,7 @@ func TestDrawIndirectCount(t *testing.T) {
 		})
 		checkDrawArgsBands(t, got, [drawArgsBands]uint32{drawArgsClear, drawArgsClear,
 			drawArgsRed, drawArgsRed, drawArgsRed, drawArgsRed, drawArgsClear, drawArgsClear})
-		if backend == backendVulkan {
+		if b.name == backendVulkan {
 			vulkanChecked = true
 		}
 	})
@@ -66,7 +66,7 @@ func TestDrawIndirectCount(t *testing.T) {
 // also enabling those of the optional features its adapter supports: every
 // backend, on each adapter the two power preferences select.
 func forEachBackendAdapterFeatures(t *testing.T, required gputypes.DownlevelFlags, optional gputypes.Features,
-	fn func(t *testing.T, backend backendName, device *wgpu.Device)) {
+	fn func(t *testing.T, b overrideBackend, device *wgpu.Device)) {
 	t.Helper()
 	for _, b := range overrideBackends {
 		t.Run(string(b.name), func(t *testing.T) {
@@ -89,7 +89,7 @@ func forEachBackendAdapterFeatures(t *testing.T, required gputypes.DownlevelFlag
 						t.Skipf("%s already checked", adapter)
 					}
 					seen[adapter] = true
-					fn(t, b.name, device)
+					fn(t, b, device)
 				})
 			}
 		})

@@ -137,19 +137,25 @@ func TestEnableDrawIndirectCount(t *testing.T) {
 			if got := c.vulkan12.DrawIndirectCount != 0; got != tt.want {
 				t.Errorf("drawIndirectCount enabled = %v, want %v", got, tt.want)
 			}
-			chained := false
+			// Counted, not just found: Vulkan allows each structure type once
+			// in a pNext chain, so a second link would be as wrong as none.
+			links := 0
 			for p := pNext; p != nil; {
 				header := (*struct {
 					SType vk.StructureType
 					PNext *uintptr
 				})(unsafe.Pointer(p))
 				if header.SType == vk.StructureTypePhysicalDeviceVulkan12Features {
-					chained = true
+					links++
 				}
 				p = header.PNext
 			}
-			if chained != tt.want {
-				t.Errorf("Vulkan 1.2 feature struct chained = %v, want %v", chained, tt.want)
+			wantLinks := 0
+			if tt.want {
+				wantLinks = 1
+			}
+			if links != wantLinks {
+				t.Errorf("Vulkan 1.2 feature struct linked %d times, want %d", links, wantLinks)
 			}
 		})
 	}
