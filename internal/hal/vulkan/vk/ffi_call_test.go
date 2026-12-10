@@ -90,7 +90,7 @@ func newDrawFixture(tb testing.TB) *drawFixture {
 		}
 	}
 	if memoryType == memProps.MemoryTypeCount {
-		tb.Skip("no memory type for a color attachment")
+		skipWithoutVulkanf(tb, "no memory type for a color attachment")
 	}
 	allocInfo := MemoryAllocateInfo{SType: StructureTypeMemoryAllocateInfo, AllocationSize: req.Size, MemoryTypeIndex: memoryType}
 	var memory DeviceMemory
