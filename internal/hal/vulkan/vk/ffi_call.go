@@ -91,6 +91,16 @@ func ffiCall(cif *types.CallInterface, fn, rvalue unsafe.Pointer, avalue []unsaf
 // (internal/abi.NoEscape) does, which code outside the standard library
 // cannot call; reading the word back instead of converting the uintptr keeps
 // go vet's unsafeptr check quiet.
+//
+// It must not call anything: a call could grow the goroutine stack and move
+// it while the address is held as a uintptr, which the runtime does not
+// update, and noescape would return the old address. Under -race (or
+// -d=checkptr) the compiler inserts a checkptr call into the conversion
+// below, so checkptr is turned off here; nosplit keeps the prologue from
+// growing the stack.
+//
+//go:nosplit
+//go:nocheckptr
 func noescape(p unsafe.Pointer) unsafe.Pointer {
 	x := uintptr(p)
 	return *(*unsafe.Pointer)(unsafe.Pointer(&x))
