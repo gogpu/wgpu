@@ -3,8 +3,6 @@
 package vulkan
 
 import (
-	"unsafe"
-
 	"github.com/gogpu/wgpu/internal/hal"
 	"github.com/gogpu/wgpu/internal/hal/vulkan/vk"
 	"github.com/gogpu/wgpu/internal/indirect"
@@ -49,7 +47,6 @@ func (e *RenderPassEncoder) drawIndirectCount(
 	maxDrawCount uint32,
 	recordStride uint32,
 	nativeCmd vulkanIndirectCountNativeCmd,
-	fallback func(*vk.Commands, vk.CommandBuffer, vk.Buffer, vk.DeviceSize, uint32, uint32),
 ) {
 	bufs, ok := e.vulkanIndirectCountBuffers(buffer, countBuffer, maxDrawCount)
 	if !ok {
@@ -61,11 +58,13 @@ func (e *RenderPassEncoder) drawIndirectCount(
 	if countOffset+4 > bufs.count.size {
 		return
 	}
-	if nativeCmd != nil {
-		nativeCmd(e.encoder.active, bufs.indirect.handle, vk.DeviceSize(offset), bufs.count.handle, vk.DeviceSize(countOffset), maxDrawCount)
+	// Without the entry point nothing is drawn. Drawing maxDrawCount records
+	// instead would ignore the count buffer: a quietly wrong draw. The
+	// adapter offers the feature only with the entry points loaded and core
+	// requires the feature, so this is a driver that advertises
+	// drawIndirectCount and returns no address for the command.
+	if nativeCmd == nil {
 		return
 	}
-	fallback(e.encoder.device.cmds, e.encoder.active, bufs.indirect.handle, vk.DeviceSize(offset), maxDrawCount, recordStride)
+	nativeCmd(e.encoder.active, bufs.indirect.handle, vk.DeviceSize(offset), bufs.count.handle, vk.DeviceSize(countOffset), maxDrawCount)
 }
-
-var _ unsafe.Pointer
