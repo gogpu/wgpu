@@ -76,6 +76,7 @@ type Device struct {
 	pipelineCache               vk.PipelineCache     // Driver-compiled ISA cache (#331)
 	pipelineCachePath           string               // Disk path for pipeline cache persistence
 	spirvOptions                spirv.Options        // naga SPIR-V options for this device (naga_options.go)
+	subgroupStages              vk.ShaderStageFlags  // VkPhysicalDeviceSubgroupProperties::supportedStages
 
 	// supportsIncrementalPresent is true when VK_KHR_incremental_present
 	// is enabled on this device. When true, Present can chain
@@ -1424,6 +1425,15 @@ func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.Shade
 		if err != nil {
 			return nil, fmt.Errorf("vulkan: naga WGSL compilation failed: %w", err)
 		}
+		if d.subgroupsOutsideSupportedStages(words, lowered.IR) {
+			// One VkShaderModule holding every entry point would declare the
+			// subgroup capabilities for a stage the device does not run
+			// subgroup operations in (VUID-RuntimeSpirv-None-06343), though
+			// only another stage's entry point uses them. Compile each
+			// stage's entry point by itself, as Rust wgpu-hal always does.
+			hal.Logger().Debug("vulkan: shader module with subgroup operations, compiled per pipeline stage")
+			return sm, nil
+		}
 	case len(desc.Source.SPIRV) > 0:
 		words = desc.Source.SPIRV
 	default:
@@ -1440,6 +1450,52 @@ func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.Shade
 	)
 	sm.handle = module
 	return sm, nil
+}
+
+// subgroupsOutsideSupportedStages reports whether words, the SPIR-V of every
+// entry point of module, declares a subgroup capability while module has an
+// entry point of a stage outside the device's subgroup supportedStages.
+func (d *Device) subgroupsOutsideSupportedStages(words []uint32, module *ir.Module) bool {
+	if !declaresSubgroupCapability(words) {
+		return false
+	}
+	for i := range module.EntryPoints {
+		var bit vk.ShaderStageFlagBits
+		switch module.EntryPoints[i].Stage {
+		case ir.StageVertex:
+			bit = vk.ShaderStageVertexBit
+		case ir.StageFragment:
+			bit = vk.ShaderStageFragmentBit
+		case ir.StageCompute:
+			bit = vk.ShaderStageComputeBit
+		default:
+			continue
+		}
+		if d.subgroupStages&vk.ShaderStageFlags(bit) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// declaresSubgroupCapability reports whether a SPIR-V module declares one of
+// the GroupNonUniform capabilities (61 to 68). OpCapability instructions
+// come first in a module, after the five-word header.
+func declaresSubgroupCapability(words []uint32) bool {
+	const (
+		opCapability          = 17
+		capGroupNonUniform    = 61
+		capGroupNonUniformEnd = 68
+	)
+	for i := 5; i+1 < len(words) && words[i]&0xffff == opCapability; i += int(words[i] >> 16) {
+		if c := words[i+1]; c >= capGroupNonUniform && c <= capGroupNonUniformEnd {
+			return true
+		}
+		if words[i]>>16 == 0 {
+			break
+		}
+	}
+	return false
 }
 
 // createVkShaderModule creates a VkShaderModule from SPIR-V words and names it
@@ -1483,7 +1539,9 @@ func (d *Device) compileStage(sm *ShaderModule, stage ir.ShaderStage, entryPoint
 		}
 		return sm.handle, false, nil
 	}
-	perStage := shaderir.PerStage(sm.irModule.IR, constants)
+	// A module without a handle was left to this function by
+	// CreateShaderModule (overrides, or subgroup operations).
+	perStage := shaderir.PerStage(sm.irModule.IR, constants) || sm.handle == 0
 	if !perStage && zeroInit {
 		return sm.handle, false, nil
 	}

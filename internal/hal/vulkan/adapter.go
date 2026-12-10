@@ -162,6 +162,7 @@ func (a *Adapter) open(requestedQueueFamily *uint32, requested gputypes.Features
 		supportsIncrementalPresent: hasIncrementalPresent,
 		supports2DViewsOf3D:        a.ext.has2DViewsOf3D(),
 		spirvOptions:               spirvOptions(a.properties.ApiVersion, a.ext),
+		subgroupStages:             a.ext.subgroupStages(),
 		depthStencil:               a.depthStencil,
 		bufferDeviceAddress:        enableRayQuery,
 	}
