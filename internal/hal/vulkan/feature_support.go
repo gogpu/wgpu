@@ -516,6 +516,15 @@ func (i *Instance) deviceExtensions(device vk.PhysicalDevice) map[string]bool {
 	return names
 }
 
+// subgroupStages returns the stages the device runs subgroup operations in
+// (VkPhysicalDeviceSubgroupProperties::supportedStages), none when unknown.
+func (s *extendedFeatureSupport) subgroupStages() vk.ShaderStageFlags {
+	if s == nil || s.subgroup == nil {
+		return 0
+	}
+	return s.subgroup.SupportedStages
+}
+
 // enableableFeatures are the features Open enables through the device create
 // info; a request for one the adapter does not offer is refused.
 const enableableFeatures = gputypes.Features(gputypes.FeatureShaderF16) |
