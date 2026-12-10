@@ -5,6 +5,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"github.com/gogpu/gputypes"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,11 @@ func TestCreateBufferError_AllKinds(t *testing.T) {
 			name:    "ZeroSize",
 			err:     &CreateBufferError{Kind: CreateBufferErrorZeroSize, Label: "buf1"},
 			wantSub: "size must be greater than 0",
+		},
+		{
+			name:    "UnalignedSize",
+			err:     &CreateBufferError{Kind: CreateBufferErrorUnalignedSize, Label: "buf6", RequestedSize: 6},
+			wantSub: "must be a multiple of 4",
 		},
 		{
 			name:    "MaxBufferSize",
@@ -290,6 +296,27 @@ func TestCreateTextureError_AllKinds(t *testing.T) {
 			name:    "MaxArrayLayers",
 			err:     &CreateTextureError{Kind: CreateTextureErrorMaxArrayLayers, Label: "tex3", RequestedDepth: 500, MaxDimension: 256},
 			wantSub: "array layers",
+		},
+		{
+			name:    "Invalid1DSize",
+			err:     &CreateTextureError{Kind: CreateTextureErrorInvalid1DSize, Label: "tex1d", RequestedWidth: 4, RequestedHeight: 2, RequestedDepth: 1},
+			wantSub: "height 1 and depthOrArrayLayers 1 (got 4x2x1)",
+		},
+		{
+			name: "InvalidDepthDimension",
+			err: &CreateTextureError{Kind: CreateTextureErrorInvalidDepthDimension, Label: "texd",
+				Format: gputypes.TextureFormatDepth32Float, Dimension: gputypes.TextureDimension3D},
+			wantSub: "needs a 2D texture",
+		},
+		{
+			name:    "InvalidDimensionUsage",
+			err:     &CreateTextureError{Kind: CreateTextureErrorInvalidDimensionUsage, Label: "tex1dr"},
+			wantSub: "1D texture cannot be a render attachment",
+		},
+		{
+			name:    "MultisampleUsage",
+			err:     &CreateTextureError{Kind: CreateTextureErrorMultisampleUsage, Label: "texms"},
+			wantSub: "must have RENDER_ATTACHMENT usage",
 		},
 		{
 			name:    "InvalidMipLevelCount",

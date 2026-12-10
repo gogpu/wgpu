@@ -48,6 +48,22 @@ func TestInvalidDescriptorsAreRejected(t *testing.T) {
 			}
 			return err
 		}
+		// layeredView is view on a texture of six array layers, where a
+		// layer count that does not suit the view dimension is the only fault.
+		layeredView := func(d wgpu.TextureViewDescriptor) error {
+			desc := base
+			desc.Size.DepthOrArrayLayers = 6
+			tex, err := device.CreateTexture(&desc)
+			if err != nil {
+				t.Fatalf("CreateTexture: %v", err)
+			}
+			defer tex.Release()
+			v, err := device.CreateTextureView(tex, &d)
+			if err == nil {
+				v.Release()
+			}
+			return err
+		}
 		cases := []struct {
 			name string
 			run  func() error
@@ -111,11 +127,27 @@ func TestInvalidDescriptorsAreRejected(t *testing.T) {
 			{"stencil view of a color texture", func() error {
 				return view(wgpu.TextureViewDescriptor{Aspect: gputypes.TextureAspectStencilOnly})
 			}},
+			{"depth view of a color texture", func() error {
+				return view(wgpu.TextureViewDescriptor{Aspect: gputypes.TextureAspectDepthOnly})
+			}},
+			{"2D view of 2 of 6 layers", func() error {
+				return layeredView(wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2D, ArrayLayerCount: 2})
+			}},
+			{"cube view of 2 of 6 layers", func() error {
+				return layeredView(wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCube, ArrayLayerCount: 2})
+			}},
+			{"cube array view of 3 of 6 layers", func() error {
+				return layeredView(wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCubeArray, ArrayLayerCount: 3})
+			}},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
-				if err := c.run(); err == nil {
-					t.Error("accepted, want a validation error")
+				err := c.run()
+				if err == nil {
+					t.Fatal("accepted, want a validation error")
+				}
+				if err.Error() == "" {
+					t.Error("rejected with an empty message")
 				}
 			})
 		}
