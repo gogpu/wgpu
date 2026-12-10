@@ -676,6 +676,9 @@ type librarySpec struct {
 	stage      ir.ShaderStage
 	entryPoint string
 	constants  map[string]float64
+	// sampleMask is the pipeline's sample mask for a fragment stage that has
+	// to apply it itself (fixedSampleMask), or nil.
+	sampleMask *uint32
 }
 
 // compileLibrary writes MSL for one pipeline stage, the entry point of spec,
@@ -717,6 +720,7 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	// naga writes for this version and refuses features of newer ones;
 	// newLibraryWithSource compiles at the same version.
 	options.LangVersion = d.adapter.compileOptions.mslVersion
+	options.FixedSampleMask = spec.sampleMask
 
 	mslSource, info, err := msl.Compile(stage.IR, options)
 	if err != nil {
@@ -841,7 +845,8 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 			return nil, fmt.Errorf("metal: invalid fragment shader module")
 		}
 		fragmentLib, err = d.compileLibrary(fragmentModule, pipeLayout,
-			librarySpec{stage: ir.StageFragment, entryPoint: desc.Fragment.EntryPoint, constants: desc.Fragment.Constants})
+			librarySpec{stage: ir.StageFragment, entryPoint: desc.Fragment.EntryPoint, constants: desc.Fragment.Constants,
+				sampleMask: fixedSampleMask(desc.Multisample)})
 		if err != nil {
 			return nil, err
 		}
@@ -980,6 +985,10 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		sampleCount = 1
 	}
 	_ = MsgSend(pipelineDesc, Sel("setSampleCount:"), uintptr(sampleCount))
+	// Without this the alpha of a fragment never reaches the coverage mask.
+	// Multisample.Mask is not set here: MTLRenderPipelineDescriptor has no
+	// sample mask, so the fragment shader applies it (fixedSampleMask).
+	msgSendVoid(pipelineDesc, Sel("setAlphaToCoverageEnabled:"), argBool(desc.Multisample.AlphaToCoverageEnabled))
 
 	// Create pipeline state. ICB support stays entirely private: eligible
 	// pipelines get one flagged attempt and transparently retry ordinary
@@ -1027,6 +1036,7 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		device:          d,
 		layout:          pipeLayout,
 		cullMode:        cullModeToMTL(desc.Primitive.CullMode),
+		depthClipMode:   depthClipModeToMTL(desc.Primitive.UnclippedDepth),
 		frontFace:       frontFaceToMTL(desc.Primitive.FrontFace),
 		icbCompatible:   icbCompatible,
 		primitiveType:   primitiveTopologyToMTL(desc.Primitive.Topology),

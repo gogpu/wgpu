@@ -26,7 +26,6 @@ fn vs_far(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // (its depth is clamped to the viewport depth range). Without it, it is.
 func TestConformanceUnclippedDepth(t *testing.T) {
 	forEachOverrideBackendFeatures(t, 0, gputypes.Features(gputypes.FeatureDepthClipControl), func(t *testing.T, device *wgpu.Device) {
-		confSkipMetal(t, "offers depth-clip-control and does not set the depth clip mode")
 		draw := func(unclipped bool) [4]byte {
 			target := confTexture(t, device, confTexDesc{})
 			view := confView(t, device, target, nil)

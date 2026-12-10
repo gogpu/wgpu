@@ -785,3 +785,42 @@ func TestVertexStepModeToMTL(t *testing.T) {
 		})
 	}
 }
+
+func TestDepthClipModeToMTL(t *testing.T) {
+	if got := depthClipModeToMTL(false); got != MTLDepthClipModeClip {
+		t.Errorf("depthClipModeToMTL(false) = %v, want MTLDepthClipModeClip", got)
+	}
+	if got := depthClipModeToMTL(true); got != MTLDepthClipModeClamp {
+		t.Errorf("depthClipModeToMTL(true) = %v, want MTLDepthClipModeClamp", got)
+	}
+}
+
+func TestFixedSampleMask(t *testing.T) {
+	tests := []struct {
+		name string
+		ms   gputypes.MultisampleState
+		want uint32
+		none bool
+	}{
+		{"one sample", gputypes.MultisampleState{Count: 1, Mask: 0x1}, 0, true},
+		{"unset mask", gputypes.MultisampleState{Count: 4}, 0, true},
+		{"all ones", gputypes.MultisampleState{Count: 4, Mask: 0xFFFFFFFF}, 0, true},
+		{"every sample of 4", gputypes.MultisampleState{Count: 4, Mask: 0xF}, 0, true},
+		{"one sample of 4", gputypes.MultisampleState{Count: 4, Mask: 0x8}, 0x8, false},
+		{"two samples of 4", gputypes.MultisampleState{Count: 4, Mask: 0x3}, 0x3, false},
+		{"bits past the sample count", gputypes.MultisampleState{Count: 4, Mask: 0xF1}, 0x1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := fixedSampleMask(tt.ms)
+			switch {
+			case tt.none && got != nil:
+				t.Errorf("fixedSampleMask = %#x, want none", *got)
+			case !tt.none && got == nil:
+				t.Errorf("fixedSampleMask = none, want %#x", tt.want)
+			case !tt.none && *got != tt.want:
+				t.Errorf("fixedSampleMask = %#x, want %#x", *got, tt.want)
+			}
+		})
+	}
+}
