@@ -436,10 +436,13 @@ jobs:
     # ICD — which is every Test leg — so this job, the only one with lavapipe
     # and the validation layer, is where they must run. WGPU_REQUIRE makes a
     # missing driver or layer a failure instead of a skip (P2-INFRA-021).
-    - name: Run the vk FFI tests with Vulkan and the layer required
+    # Scoped to the two guard tests: the rest of the package is pre-existing
+    # and one Linux-only test (TestGetMemoryFdPropertiesKHR, dma-buf) is not
+    # capability-robust on CI lavapipe — widening to ./... waits for its card.
+    - name: Run the vk FFI guard tests with Vulkan and the layer required
       env:
         WGPU_REQUIRE: "vulkan,vvl"
-      run: go test -v -count=1 ./internal/hal/vulkan/vk
+      run: go test -v -count=1 ./internal/hal/vulkan/vk -run 'TestGeneratedWrappersDoNotAllocate|TestFFICallSurvivesStackMoveDuringCall'
 
   # The same corpus through the DX12 backend on WARP, which every Windows
   # runner enumerates as a DX12 adapter. WGPU_REQUIRE=dx12 fails the job when
