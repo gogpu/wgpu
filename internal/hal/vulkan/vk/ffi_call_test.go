@@ -6,6 +6,11 @@
 package vk
 
 import (
+	"bytes"
+	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -285,10 +290,43 @@ func (f *drawFixture) finish(tb testing.TB) {
 	}
 }
 
+// goffiAllocsPerCall is how many heap allocations goffi v0.6.8 itself makes
+// per call with slots argument words, on this platform. The wrappers add none
+// (ffi_call.go); what goffi allocates below them depends on the platform:
+//
+//   - amd64 outside Windows: none. goffi keeps the argument words in a fixed
+//     array.
+//   - windows/amd64: one from five argument words up, where the words for
+//     syscall.SyscallN go to the heap. Fixed in goffi main by
+//     go-webgpu/goffi#126, not yet in a release.
+//   - arm64, any OS: one per call, the argument layout (go-webgpu/goffi#124,
+//     fix open in go-webgpu/goffi#125).
+//
+// ok is false on a platform goffi does not support. Drop the per-platform
+// cases once the pinned goffi release carries both fixes.
+func goffiAllocsPerCall(slots int) (allocs float64, ok bool) {
+	switch {
+	case runtime.GOARCH == "amd64" && runtime.GOOS == "windows":
+		if slots >= 5 {
+			return 1, true
+		}
+		return 0, true
+	case runtime.GOARCH == "amd64":
+		return 0, true
+	case runtime.GOARCH == "arm64":
+		return 1, true
+	}
+	return 0, false
+}
+
 // TestGeneratedWrappersDoNotAllocate records real hot-path commands on a real
 // device and checks that the generated wrappers make no Go heap allocation
-// per call (see ffi_call.go).
+// per call of their own (see ffi_call.go): the count is goffi's alone, which
+// is zero on amd64 outside Windows (goffiAllocsPerCall).
 func TestGeneratedWrappersDoNotAllocate(t *testing.T) {
+	if _, ok := goffiAllocsPerCall(0); !ok {
+		t.Skipf("goffi has no call path on %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
 	f := newDrawFixture(t)
 	c, cmd := f.c, f.cmd
 	viewport := Viewport{Width: drawFixtureSize, Height: drawFixtureSize, MaxDepth: 1}
@@ -297,19 +335,21 @@ func TestGeneratedWrappersDoNotAllocate(t *testing.T) {
 	pushPtr := (*uintptr)(unsafe.Pointer(&push[0]))
 
 	cases := []struct {
-		name string
-		fn   func()
+		name  string
+		slots int // argument words of the C call
+		fn    func()
 	}{
-		{"CmdBindPipeline", func() { c.CmdBindPipeline(cmd, PipelineBindPointGraphics, f.pipeline) }},
-		{"CmdSetViewport", func() { c.CmdSetViewport(cmd, 0, 1, &viewport) }},
-		{"CmdSetScissor", func() { c.CmdSetScissor(cmd, 0, 1, &scissor) }},
-		{"CmdBindDescriptorSets", func() { c.CmdBindDescriptorSets(cmd, PipelineBindPointGraphics, f.layout, 0, 1, &f.set, 0, nil) }},
-		{"CmdPushConstants", func() { c.CmdPushConstants(cmd, f.layout, ShaderStageFlags(ShaderStageVertexBit), 0, 16, pushPtr) }},
-		{"CmdDraw", func() { c.CmdDraw(cmd, 3, 1, 0, 0) }},
+		{"CmdBindPipeline", 3, func() { c.CmdBindPipeline(cmd, PipelineBindPointGraphics, f.pipeline) }},
+		{"CmdSetViewport", 4, func() { c.CmdSetViewport(cmd, 0, 1, &viewport) }},
+		{"CmdSetScissor", 4, func() { c.CmdSetScissor(cmd, 0, 1, &scissor) }},
+		{"CmdBindDescriptorSets", 8, func() { c.CmdBindDescriptorSets(cmd, PipelineBindPointGraphics, f.layout, 0, 1, &f.set, 0, nil) }},
+		{"CmdPushConstants", 6, func() { c.CmdPushConstants(cmd, f.layout, ShaderStageFlags(ShaderStageVertexBit), 0, 16, pushPtr) }},
+		{"CmdDraw", 5, func() { c.CmdDraw(cmd, 3, 1, 0, 0) }},
 	}
 	for _, tc := range cases {
-		if got := testing.AllocsPerRun(100, tc.fn); got != 0 {
-			t.Errorf("%s: %v allocations per call, want 0", tc.name, got)
+		want, _ := goffiAllocsPerCall(tc.slots)
+		if got := testing.AllocsPerRun(100, tc.fn); got != want {
+			t.Errorf("%s: %v allocations per call, want %v (goffi's own on %s/%s)", tc.name, got, want, runtime.GOOS, runtime.GOARCH)
 		}
 	}
 	f.finish(t)
@@ -329,50 +369,96 @@ func growStack(depth int) byte {
 	return growStack(depth-1) + pad[depth%len(pad)]
 }
 
+// stackMoveCallbacks counts debug messages since the test started, and the
+// first one grows the stack. Both are atomic: the loader calls the messenger
+// on the thread that made the Vulkan call, but nothing in the API promises
+// that, and a layer may report from a thread of its own.
 var (
-	stackMoveCallbacks int
-	stackMoveSink      byte
+	stackMoveCallbacks atomic.Int32
+	stackMoveSink      atomic.Uint32
 )
 
 func stackMoveCallback(_, _, _, _ uintptr) uintptr {
-	if stackMoveCallbacks == 0 {
-		stackMoveSink = growStack(stackMoveDepth)
+	if stackMoveCallbacks.Add(1) == 1 {
+		stackMoveSink.Store(uint32(growStack(stackMoveDepth)))
 	}
-	stackMoveCallbacks++
 	return False
 }
 
-// TestFFICallSurvivesStackMoveDuringCall moves the calling goroutine's stack
-// while a generated wrapper is inside the C call: the loader reports to a
-// debug messenger during vkEnumeratePhysicalDevices, and the Go callback
-// grows the stack. The wrapper's argument block and result live on that
-// stack (ffiCall keeps them there), and the count the driver writes is
-// reached through a pointer argument, so both must come out right.
-func TestFFICallSurvivesStackMoveDuringCall(t *testing.T) {
-	c, instance := newTestInstance(t, "VK_EXT_debug_utils")
+// stackMoveCallbackPtr is made once: goffi has a fixed number of callback
+// slots, and the test may run many times in one process (-count).
+var stackMoveCallbackPtr = sync.OnceValue(func() uintptr { return ffi.NewCallback(stackMoveCallback) })
 
-	var want uint32
-	if r := c.EnumeratePhysicalDevices(instance, &want, nil); r != Success || want == 0 {
-		t.Skipf("vkEnumeratePhysicalDevices: result %d, %d devices", r, want)
+const validationLayer = "VK_LAYER_KHRONOS_validation"
+
+// hasInstanceLayer reports whether the loader can enable the named layer.
+func hasInstanceLayer(c *Commands, name string) bool {
+	var n uint32
+	if c.EnumerateInstanceLayerProperties(&n, nil) != Success || n == 0 {
+		return false
 	}
+	props := make([]LayerProperties, n)
+	if c.EnumerateInstanceLayerProperties(&n, &props[0]) != Success {
+		return false
+	}
+	for i := range props[:n] {
+		if string(bytes.TrimRight(props[i].LayerName[:], "\x00")) == name {
+			return true
+		}
+	}
+	return false
+}
 
-	info := DebugUtilsMessengerCreateInfoEXT{
+// TestFFICallSurvivesStackMoveDuringCall moves the calling goroutine's stack
+// while a generated wrapper is inside the C call. The call is vkCreateInstance
+// with a debug messenger chained into its create info: the loader, and the
+// validation layer when the test can enable it, report to that messenger
+// during the call, and the Go callback grows the stack. The wrapper's argument
+// block and result live on that stack (ffiCall keeps them there). The instance
+// handle the driver writes is reached through a pointer argument that starts
+// at zero, so a write lost to a moved stack leaves it zero, and the result
+// must still be VK_SUCCESS.
+func TestFFICallSurvivesStackMoveDuringCall(t *testing.T) {
+	// A plain instance first: without a driver vkCreateInstance fails, which
+	// skips here (or fails under WGPU_REQUIRE=vulkan) instead of below.
+	c, _ := newTestInstance(t)
+	var layers []string
+	switch {
+	case hasInstanceLayer(c, validationLayer):
+		layers = []string{validationLayer}
+	case requireSwitch("vvl"):
+		t.Fatalf("%s is not installed, but WGPU_REQUIRE=%q requires vvl", validationLayer, os.Getenv("WGPU_REQUIRE"))
+	default:
+		t.Logf("%s is not installed: relying on the loader's own messages", validationLayer)
+	}
+	layerNames, layerPtrs := testCStrings(layers)
+	extNames, extPtrs := testCStrings([]string{"VK_EXT_debug_utils"})
+
+	stackMoveCallbacks.Store(0)
+	messenger := DebugUtilsMessengerCreateInfoEXT{
 		SType: StructureTypeDebugUtilsMessengerCreateInfoExt,
 		MessageSeverity: DebugUtilsMessageSeverityFlagsEXT(DebugUtilsMessageSeverityVerboseBitExt |
 			DebugUtilsMessageSeverityInfoBitExt | DebugUtilsMessageSeverityWarningBitExt | DebugUtilsMessageSeverityErrorBitExt),
 		MessageType: DebugUtilsMessageTypeFlagsEXT(DebugUtilsMessageTypeGeneralBitExt |
 			DebugUtilsMessageTypeValidationBitExt | DebugUtilsMessageTypePerformanceBitExt),
-		PfnUserCallback: ffi.NewCallback(stackMoveCallback),
+		PfnUserCallback: stackMoveCallbackPtr(),
 	}
-	var messenger DebugUtilsMessengerEXT
-	if r := c.CreateDebugUtilsMessengerEXT(instance, &info, nil, &messenger); r != Success {
-		t.Skipf("vkCreateDebugUtilsMessengerEXT: %d", r)
+	app := ApplicationInfo{SType: StructureTypeApplicationInfo, ApiVersion: 1<<22 | 1<<12}
+	info := InstanceCreateInfo{
+		SType:                   StructureTypeInstanceCreateInfo,
+		PNext:                   (*uintptr)(unsafe.Pointer(&messenger)),
+		PApplicationInfo:        &app,
+		EnabledExtensionCount:   uint32(len(extPtrs)),
+		PpEnabledExtensionNames: uintptr(unsafe.Pointer(&extPtrs[0])),
+		EnabledLayerCount:       uint32(len(layerPtrs)),
 	}
-	defer c.DestroyDebugUtilsMessengerEXT(instance, messenger, nil)
+	if len(layerPtrs) > 0 {
+		info.PpEnabledLayerNames = uintptr(unsafe.Pointer(&layerPtrs[0]))
+	}
 
 	type outcome struct {
 		result      Result
-		count       uint32
+		instance    Instance
 		stackBefore uintptr
 		stackAfter  uintptr
 	}
@@ -381,21 +467,30 @@ func TestFFICallSurvivesStackMoveDuringCall(t *testing.T) {
 		var o outcome
 		var marker byte
 		o.stackBefore = uintptr(unsafe.Pointer(&marker))
-		o.result = c.EnumeratePhysicalDevices(instance, &o.count, nil)
+		o.result = c.CreateInstance(&info, nil, &o.instance)
 		o.stackAfter = uintptr(unsafe.Pointer(&marker))
 		done <- o
 	}()
 	o := <-done
+	runtime.KeepAlive(layerNames)
+	runtime.KeepAlive(layerPtrs)
+	runtime.KeepAlive(extNames)
+	runtime.KeepAlive(extPtrs)
+	if o.instance != 0 {
+		defer c.DestroyInstance(o.instance, nil)
+	}
 
-	if stackMoveCallbacks == 0 {
-		t.Skip("the loader sent no message to the debug messenger; the stack did not move during the call")
+	n := stackMoveCallbacks.Load()
+	if n == 0 {
+		skipWithoutVulkanf(t, "no debug message arrived during vkCreateInstance (result %d), so the stack did not move during the call", o.result)
 	}
 	if o.stackBefore == o.stackAfter {
-		t.Fatalf("%d callbacks ran but the goroutine stack did not move; raise stackMoveDepth", stackMoveCallbacks)
+		t.Fatalf("%d messages arrived but the goroutine stack did not move; raise stackMoveDepth", n)
 	}
-	if o.result != Success || o.count != want {
-		t.Fatalf("after a stack move during the call: result %d, %d devices; want %d, %d", o.result, o.count, Success, want)
+	if o.result != Success || o.instance == 0 {
+		t.Fatalf("after a stack move during the call: result %d, instance %#x; want %d and a non-zero handle", o.result, o.instance, Success)
 	}
+	t.Logf("%d debug messages during vkCreateInstance (layers %v); the stack moved", n, layers)
 }
 
 // benchRecordLimit bounds how many commands a benchmark records into one
