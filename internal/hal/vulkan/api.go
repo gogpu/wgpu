@@ -790,7 +790,13 @@ func limitsFromProps(props *vk.PhysicalDeviceProperties) gputypes.Limits {
 	limits.MaxComputeWorkgroupSizeX = vkLimits.MaxComputeWorkGroupSize[0]
 	limits.MaxComputeWorkgroupSizeY = vkLimits.MaxComputeWorkGroupSize[1]
 	limits.MaxComputeWorkgroupSizeZ = vkLimits.MaxComputeWorkGroupSize[2]
-	limits.MaxComputeWorkgroupsPerDimension = vkLimits.MaxComputeWorkGroupCount[0]
+	// WebGPU has one limit for all three dispatch dimensions; Vulkan has one
+	// per dimension, and drivers commonly report 2^31-1 for X but 65535 for
+	// Y and Z (NVIDIA, Intel ANV). Taking X alone let a dispatch through
+	// validation that vkCmdDispatch rejects in Y or Z
+	// (VUID-vkCmdDispatch-groupCountY-00387). Rust wgpu-hal takes the min too.
+	limits.MaxComputeWorkgroupsPerDimension = min(vkLimits.MaxComputeWorkGroupCount[0],
+		vkLimits.MaxComputeWorkGroupCount[1], vkLimits.MaxComputeWorkGroupCount[2])
 
 	// Push constants
 	limits.MaxPushConstantSize = vkLimits.MaxPushConstantsSize
