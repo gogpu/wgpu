@@ -10,24 +10,6 @@ import (
 	"github.com/gogpu/wgpu/internal/indirect"
 )
 
-type pfnCmdDrawIndirectCount func(
-	commandBuffer vk.CommandBuffer,
-	buffer vk.Buffer,
-	offset vk.DeviceSize,
-	countBuffer vk.Buffer,
-	countBufferOffset vk.DeviceSize,
-	maxDrawCount uint32,
-)
-
-type pfnCmdDrawIndexedIndirectCount func(
-	commandBuffer vk.CommandBuffer,
-	buffer vk.Buffer,
-	offset vk.DeviceSize,
-	countBuffer vk.Buffer,
-	countBufferOffset vk.DeviceSize,
-	maxDrawCount uint32,
-)
-
 type vulkanIndirectCountBuffers struct {
 	indirect *Buffer
 	count    *Buffer
@@ -43,15 +25,10 @@ type vulkanIndirectCountNativeCmd func(
 )
 
 func loadDrawIndirectCountProcs(device *Device) {
-	if device == nil || !device.supportsDrawIndirectCount {
+	if device == nil || !device.supportsDrawIndirectCount || device.cmds == nil {
 		return
 	}
-	if ptr := vk.GetDeviceProcAddr(device.handle, "vkCmdDrawIndirectCount"); ptr != nil {
-		device.cmdDrawIndirectCount = *(*pfnCmdDrawIndirectCount)(ptr)
-	}
-	if ptr := vk.GetDeviceProcAddr(device.handle, "vkCmdDrawIndexedIndirectCount"); ptr != nil {
-		device.cmdDrawIndexedIndirectCount = *(*pfnCmdDrawIndexedIndirectCount)(ptr)
-	}
+	device.hasDrawIndirectCount, device.hasDrawIndexedIndirectCount = device.cmds.HasDrawIndirectCount()
 }
 
 func supportsDrawIndirectCountFeature(apiVersion uint32) bool {

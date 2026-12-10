@@ -68,8 +68,8 @@ type Device struct {
 	supportsMultiDrawIndirect   bool
 	supportsDrawIndirectCount   bool
 	maxDrawIndirectCount        uint32
-	cmdDrawIndirectCount        pfnCmdDrawIndirectCount
-	cmdDrawIndexedIndirectCount pfnCmdDrawIndexedIndirectCount
+	hasDrawIndirectCount        bool                 // vkCmdDrawIndirectCount loaded (cmds)
+	hasDrawIndexedIndirectCount bool                 // vkCmdDrawIndexedIndirectCount loaded (cmds)
 	descriptorAllocator         *DescriptorAllocator // Descriptor pool management for bind groups
 	queue                       *Queue               // Primary queue (for swapchain synchronization)
 	renderPassCache             *RenderPassCache     // Cache for VkRenderPass and VkFramebuffer objects

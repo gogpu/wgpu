@@ -215,6 +215,10 @@ var (
 	// void(handle, handle, u64, u32, u32) - vkCmdDrawIndirect
 	SigVoidHandleHandleU64U32U32 types.CallInterface
 
+	// void(handle, handle, u64, handle, u64, u32, u32) - vkCmdDrawIndirectCount,
+	// vkCmdDrawIndexedIndirectCount
+	SigVoidCmdDrawIndirectCount types.CallInterface
+
 	// VkResult(handle, handle, u32, ptr) - vkFreeDescriptorSets, vkFreeCommandBuffers
 	SigResultHandleHandleU32Ptr types.CallInterface
 
@@ -715,6 +719,12 @@ func InitSignatures() error {
 	// void(handle, handle, u64, u32, u32)
 	err = ffi.PrepareCallInterface(&SigVoidHandleHandleU64U32U32, types.DefaultCall, voidRet,
 		[]*types.TypeDescriptor{u64, u64, u64, u32, u32})
+	if err != nil {
+		return err
+	}
+
+	err = ffi.PrepareCallInterface(&SigVoidCmdDrawIndirectCount, types.DefaultCall, voidRet,
+		[]*types.TypeDescriptor{u64, u64, u64, u64, u64, u32, u32})
 	if err != nil {
 		return err
 	}
