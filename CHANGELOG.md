@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Dependency: go-webgpu/webgpu v0.5.6** (dependency update, PATCH). The v29 boundary fixes: by-value struct ABI
+  (the Linux amd64 and Intel macOS `RequestAdapter` abort), pinning, wire layouts, enum converters, map state,
+  `InstanceExtras`, the surface/present fix (go-webgpu/webgpu#32), a SPIR-V layout fix and mapped-range validation.
+  The README caveat that `-tags rust` was not usable for real rendering on v0.5.5 is removed with this pin. The
+  device-scoped `PopErrorScope` and the device-lost/uncaptured-error callbacks stay with go-webgpu/webgpu v0.6.0;
+  the rust-leg error-source gap stays tracked as P1-API-044.
+
 ## [0.35.7] - 2026-12-09
 
 ### Changed
