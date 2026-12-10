@@ -1222,7 +1222,9 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 	// per call. The memory a pointer argument points to must still be heap (it
 	// reaches C as an integer word, and a goroutine stack can move), so every
 	// pointer argument is passed to ffiEscape under ffiAlwaysFalse, as cgo does
-	// with _Cgo_use.
+	// with _Cgo_use, and after the call, where cgo places it: the pointers are
+	// then visibly live until the call has returned, so nothing rests on the
+	// liveness of the argument block.
 	resultPtr := "nil"
 	if hasReturn {
 		resultPtr = "unsafe.Pointer(&result)"
@@ -1232,8 +1234,13 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 		// Tier 1 (ADR-049): VkResult functions — refuse a missing proc, then check the FFI
 		// transport error, then the API result.
 		fmt.Fprintf(f, "\tif c.%s == nil {\n\t\treturn ErrorInitializationFailed\n\t}\n", goFieldName)
-		writeEscapes(f, escapes)
-		fmt.Fprintf(f, "\tif err := ffiCall(&%s, c.%s, %s, args[:]); err != nil {\n", callInterface, goFieldName, resultPtr)
+		if len(escapes) == 0 {
+			fmt.Fprintf(f, "\tif err := ffiCall(&%s, c.%s, %s, args[:]); err != nil {\n", callInterface, goFieldName, resultPtr)
+		} else {
+			fmt.Fprintf(f, "\tcallErr := ffiCall(&%s, c.%s, %s, args[:])\n", callInterface, goFieldName, resultPtr)
+			writeEscapes(f, escapes)
+			fmt.Fprintln(f, "\tif callErr != nil {")
+		}
 		fmt.Fprintln(f, "\t\treturn ErrorInitializationFailed")
 		fmt.Fprintln(f, "\t}")
 	} else {
@@ -1243,8 +1250,8 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 			fmt.Fprint(f, " 0")
 		}
 		fmt.Fprintln(f, "\n\t}")
-		writeEscapes(f, escapes)
 		fmt.Fprintf(f, "\t_ = ffiCall(&%s, c.%s, %s, args[:])\n", callInterface, goFieldName, resultPtr)
+		writeEscapes(f, escapes)
 	}
 
 	// Return result
@@ -1266,7 +1273,8 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 // the unsafe.Pointer expression of that pointer: a *T parameter, or the
 // decayed pointer of a C array parameter (passed as a Go array value). char*
 // and T** parameters are uintptr in Go; they carry no pointer the compiler
-// tracks, so there is nothing to keep escaping.
+// tracks, so there is nothing to keep escaping, and keeping their memory alive
+// and in place stays the caller's job (see ffi_call.go).
 func pointerArgExprs(params []Param) []string {
 	var exprs []string
 	for _, param := range params {
@@ -1282,7 +1290,8 @@ func pointerArgExprs(params []Param) []string {
 }
 
 // writeEscapes emits the never-taken block that keeps the targets of the
-// pointer arguments on the heap (see ffiEscape in ffi_call.go).
+// pointer arguments on the heap (see ffiEscape in ffi_call.go). It goes after
+// the call, where cgo places its _Cgo_use.
 func writeEscapes(f *os.File, exprs []string) {
 	if len(exprs) == 0 {
 		return

@@ -42,7 +42,12 @@ import (
 //   - each pointer argument (a *T parameter, or the decayed pointer of a C
 //     array parameter) is passed to ffiEscape under ffiAlwaysFalse, which
 //     keeps its target on the heap exactly as before. This is cgo's
-//     "if _Cgo_always_false { _Cgo_use(p) }".
+//     "if _Cgo_always_false { _Cgo_use(p) }", and like cgo the generator
+//     emits it after the call, so the pointers are live until it returns.
+//
+// char* and T** parameters are uintptr in the wrappers: ffiEscape cannot
+// see them, so their memory is the caller's to keep alive and in place
+// (see the package documentation of internal/hal/vulkan).
 //
 // The memory a pointer argument reaches is therefore heap (or C, or global)
 // memory, as it was when avalue itself escaped, and Vulkan reads it only
