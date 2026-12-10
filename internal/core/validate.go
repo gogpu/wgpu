@@ -52,6 +52,11 @@ func ValidateTextureDescriptor(desc *hal.TextureDescriptor, limits gputypes.Limi
 		return err
 	}
 
+	// Rules that tie the dimension to the size, format and usage.
+	if err := validateTextureDimensionRules(desc, label); err != nil {
+		return err
+	}
+
 	// T15: Usage must not be empty.
 	if desc.Usage == gputypes.TextureUsageNone {
 		return &CreateTextureError{
@@ -122,6 +127,44 @@ func ValidateTextureDescriptor(desc *hal.TextureDescriptor, limits gputypes.Limi
 		return err
 	}
 
+	return nil
+}
+
+// validateTextureDimensionRules checks what WebGPU "validating
+// GPUTextureDescriptor" requires of a texture that is not 2D: a 1D texture is
+// one row of one layer and cannot be rendered to, and depth/stencil formats
+// exist only for 2D textures. Without these the descriptor reaches the
+// driver, which Vulkan rejects (VUID-VkImageCreateInfo-imageType-00956).
+func validateTextureDimensionRules(desc *hal.TextureDescriptor, label string) error {
+	if desc.Dimension == gputypes.TextureDimension2D {
+		return nil
+	}
+	if desc.Format.IsDepthStencil() {
+		return &CreateTextureError{
+			Kind:      CreateTextureErrorInvalidDepthDimension,
+			Label:     label,
+			Format:    desc.Format,
+			Dimension: desc.Dimension,
+		}
+	}
+	if desc.Dimension != gputypes.TextureDimension1D {
+		return nil
+	}
+	if desc.Size.Height != 1 || desc.Size.DepthOrArrayLayers != 1 {
+		return &CreateTextureError{
+			Kind:            CreateTextureErrorInvalid1DSize,
+			Label:           label,
+			RequestedWidth:  desc.Size.Width,
+			RequestedHeight: desc.Size.Height,
+			RequestedDepth:  desc.Size.DepthOrArrayLayers,
+		}
+	}
+	if desc.Usage.Contains(gputypes.TextureUsageRenderAttachment) {
+		return &CreateTextureError{
+			Kind:  CreateTextureErrorInvalidDimensionUsage,
+			Label: label,
+		}
+	}
 	return nil
 }
 
@@ -226,6 +269,13 @@ func validateTextureMultisample(desc *hal.TextureDescriptor, label string) error
 	if desc.Usage.Contains(gputypes.TextureUsageStorageBinding) {
 		return &CreateTextureError{
 			Kind:  CreateTextureErrorMultisampleStorageBinding,
+			Label: label,
+		}
+	}
+	// A multisampled texture exists to be rendered to.
+	if !desc.Usage.Contains(gputypes.TextureUsageRenderAttachment) {
+		return &CreateTextureError{
+			Kind:  CreateTextureErrorMultisampleUsage,
 			Label: label,
 		}
 	}

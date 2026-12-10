@@ -228,6 +228,9 @@ const (
 	// CreateBufferErrorMissingDownlevelFlags indicates the usage needs
 	// downlevel capabilities the adapter lacks (MissingFlags).
 	CreateBufferErrorMissingDownlevelFlags
+	// CreateBufferErrorUnalignedSize indicates a buffer mapped at creation
+	// whose size is not a multiple of 4 (Rust CreateBufferError::UnalignedSize).
+	CreateBufferErrorUnalignedSize
 )
 
 // CreateBufferError represents an error during buffer creation.
@@ -265,6 +268,8 @@ func (e *CreateBufferError) Error() string {
 		return fmt.Sprintf("buffer %q: HAL error: %v", label, e.HALError)
 	case CreateBufferErrorMissingDownlevelFlags:
 		return fmt.Sprintf("buffer %q: usage needs downlevel flags the adapter lacks: %s", label, e.MissingFlags)
+	case CreateBufferErrorUnalignedSize:
+		return fmt.Sprintf("buffer %q: size %d of a buffer mapped at creation must be a multiple of 4", label, e.RequestedSize)
 	default:
 		return fmt.Sprintf("buffer %q: unknown error", label)
 	}
@@ -376,6 +381,20 @@ const (
 	// whose width or height is not a multiple of the format's block (Rust
 	// TextureDimensionError::NotMultipleOfBlockWidth/Height).
 	CreateTextureErrorNotMultipleOfBlockSize
+	// CreateTextureErrorInvalid1DSize indicates a 1D texture whose height or
+	// depthOrArrayLayers is not 1.
+	CreateTextureErrorInvalid1DSize
+	// CreateTextureErrorInvalidDepthDimension indicates a depth or stencil
+	// format on a texture that is not 2D (Rust
+	// CreateTextureError::InvalidDepthDimension).
+	CreateTextureErrorInvalidDepthDimension
+	// CreateTextureErrorInvalidDimensionUsage indicates RENDER_ATTACHMENT on a
+	// 1D texture (Rust CreateTextureError::InvalidDimensionUsages).
+	CreateTextureErrorInvalidDimensionUsage
+	// CreateTextureErrorMultisampleUsage indicates a multisampled texture
+	// without RENDER_ATTACHMENT (Rust
+	// CreateTextureError::InvalidMultisampledUsage).
+	CreateTextureErrorMultisampleUsage
 )
 
 // CreateTextureError represents an error during texture creation.
@@ -459,6 +478,16 @@ func (e *CreateTextureError) viewFormatText(label string) string {
 	case CreateTextureErrorInvalidCompressedDimension:
 		return fmt.Sprintf("texture %q: compressed format %v needs a 2D texture, not %v",
 			label, e.Format, e.Dimension)
+	case CreateTextureErrorInvalid1DSize:
+		return fmt.Sprintf("texture %q: a 1D texture must have height 1 and depthOrArrayLayers 1 (got %dx%dx%d)",
+			label, e.RequestedWidth, e.RequestedHeight, e.RequestedDepth)
+	case CreateTextureErrorInvalidDepthDimension:
+		return fmt.Sprintf("texture %q: depth/stencil format %v needs a 2D texture, not %v",
+			label, e.Format, e.Dimension)
+	case CreateTextureErrorInvalidDimensionUsage:
+		return fmt.Sprintf("texture %q: a 1D texture cannot be a render attachment", label)
+	case CreateTextureErrorMultisampleUsage:
+		return fmt.Sprintf("texture %q: multisampled texture must have RENDER_ATTACHMENT usage", label)
 	case CreateTextureErrorNotMultipleOfBlockSize:
 		bw, bh := e.Format.BlockDimensions()
 		return fmt.Sprintf("texture %q: size %dx%d is not a multiple of the %dx%d block of %v",
