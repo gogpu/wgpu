@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/hal"
 	"github.com/gogpu/wgpu/internal/hal/software"
 )
@@ -23,10 +24,13 @@ func TestCreateInstanceRejectsNilDisplay(t *testing.T) {
 	}
 }
 
+// newDisplaySurfaceTestInstance returns a software-only instance for display:
+// the tests use made-up handles, which a real backend (EGL, Vulkan WSI) would
+// dereference. The display checks run before any backend sees a target.
 func newDisplaySurfaceTestInstance(t *testing.T, display DisplayHandle) *Instance {
 	t.Helper()
 	hal.RegisterBackend(software.NewBackend())
-	instance, err := CreateInstance(&InstanceDescriptor{Backends: BackendsAll, Display: display})
+	instance, err := CreateInstance(&InstanceDescriptor{Backends: gputypes.BackendsSoftware, Display: display})
 	if err != nil {
 		t.Fatalf("CreateInstance: %v", err)
 	}
