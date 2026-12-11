@@ -78,6 +78,12 @@ type Device struct {
 	spirvOptions                spirv.Options        // naga SPIR-V options for this device (naga_options.go)
 	subgroupStages              vk.ShaderStageFlags  // VkPhysicalDeviceSubgroupProperties::supportedStages
 
+	// depthClipControl: the device enabled VK_EXT_depth_clip_enable with
+	// the core depthClamp feature (extendedFeatureSupport.depthClipControl),
+	// so every pipeline clamps depth to the viewport's range and clips unless
+	// unclippedDepth.
+	depthClipControl bool
+
 	// supportsIncrementalPresent is true when VK_KHR_incremental_present
 	// is enabled on this device. When true, Present can chain
 	// VkPresentRegionsKHR into VkPresentInfoKHR.PNext to hint the

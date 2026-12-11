@@ -254,3 +254,61 @@ func TestConformanceScissorResetBetweenPasses(t *testing.T) {
 		confExpect(t, "outside old scissor", img, confSize, 40, 40, confWhite)
 	})
 }
+
+// TestConformanceDepthBiasViewportRange draws at depth 0.5 of a viewport
+// whose depth range is 0.2..0.8, with a constant bias worth 0.2 or 0.4.
+// WebGPU clamps the fragment depth to the viewport's depth range, so a bias
+// that takes it past an end writes that end (the CTS's depth_clamp_and_clip:
+// "Depth written to the depth attachment should always be in the range of
+// the viewport depth"). Vulkan without depthClampEnable wrote 0.9 and 0.1.
+//
+// GL writes them too, as its spec says: the depth range clamps only under
+// GL_DEPTH_CLAMP, which also turns depth clipping off, and core GL has no
+// way to keep one without the other. The GL backend is skipped.
+func TestConformanceDepthBiasViewportRange(t *testing.T) {
+	forEachDynamicOffsetDevice(t, 0, func(t *testing.T, b overrideBackend, device *wgpu.Device) {
+		if b.backend == gputypes.BackendGL {
+			t.Skip("GL clamps depth to the depth range only with GL_DEPTH_CLAMP, which disables clipping")
+		}
+		for _, tc := range []struct {
+			name string
+			bias int32
+			want float64
+		}{
+			{"inside the range", 13107, 0.7},
+			{"past the far end", 26214, 0.8},
+			{"past the near end", -26214, 0.2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				depth := confTexture(t, device, confTexDesc{format: gputypes.TextureFormatDepth16Unorm,
+					usage: wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageCopySrc})
+				view := confView(t, device, depth, nil)
+				p := confPipeline(t, device, confShader, "vs_full", "", 0, func(d *wgpu.RenderPipelineDescriptor) {
+					d.DepthStencil = &wgpu.DepthStencilState{
+						Format: gputypes.TextureFormatDepth16Unorm, DepthWriteEnabled: true,
+						DepthCompare: gputypes.CompareFunctionAlways,
+						StencilFront: wgpu.StencilFaceState{Compare: gputypes.CompareFunctionAlways},
+						StencilBack:  wgpu.StencilFaceState{Compare: gputypes.CompareFunctionAlways},
+						DepthBias:    tc.bias,
+					}
+				})
+				enc := newEncoder(t, device)
+				confPass(t, enc, &wgpu.RenderPassDescriptor{
+					DepthStencilAttachment: &wgpu.RenderPassDepthStencilAttachment{
+						View: view, DepthLoadOp: gputypes.LoadOpClear, DepthStoreOp: gputypes.StoreOpStore, DepthClearValue: 1,
+					},
+				}, func(pass *wgpu.RenderPassEncoder) {
+					pass.SetViewport(gputypes.Viewport{Width: confSize, Height: confSize, MinDepth: 0.2, MaxDepth: 0.8})
+					pass.SetPipeline(p)
+					pass.Draw(gputypes.DrawArgs{VertexCount: 3, InstanceCount: 1})
+				})
+				submit(t, device, enc)
+				raw := confReadAspect(t, device, depth, 0, 0, confSize, confSize, 2, gputypes.TextureAspectDepthOnly)
+				got := float64(binary.LittleEndian.Uint16(raw[(32*confSize+32)*2:])) / 65535
+				if math.Abs(got-tc.want) > 0.01 {
+					t.Errorf("depth = %.4f, want %.4f", got, tc.want)
+				}
+			})
+		}
+	})
+}

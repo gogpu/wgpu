@@ -175,16 +175,29 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		ScissorCount:  1,
 	}
 
-	// Rasterization state
+	// Rasterization state. WebGPU writes depth only inside the viewport's
+	// depth range, including a depth the bias moved past it. With
+	// depthClipControl every pipeline clamps, and depthClipEnable keeps
+	// clipping unless unclippedDepth; without it depth clamping also turns
+	// clipping off, so only unclippedDepth clamps.
+	depthClamp := desc.Primitive.UnclippedDepth || d.depthClipControl
+	depthClip := vk.PipelineRasterizationDepthClipStateCreateInfoEXT{
+		SType:           vk.StructureTypePipelineRasterizationDepthClipStateCreateInfoExt,
+		DepthClipEnable: boolToVk(!desc.Primitive.UnclippedDepth),
+	}
+	pinner.Pin(&depthClip)
 	rasterizationState := vk.PipelineRasterizationStateCreateInfo{
 		SType:                   vk.StructureTypePipelineRasterizationStateCreateInfo,
-		DepthClampEnable:        boolToVk(desc.Primitive.UnclippedDepth),
+		DepthClampEnable:        boolToVk(depthClamp),
 		RasterizerDiscardEnable: vk.Bool32(vk.False),
 		PolygonMode:             vk.PolygonModeFill,
 		CullMode:                cullModeToVk(desc.Primitive.CullMode),
 		FrontFace:               frontFaceToVk(desc.Primitive.FrontFace),
 		DepthBiasEnable:         vk.Bool32(vk.False),
 		LineWidth:               1.0,
+	}
+	if d.depthClipControl {
+		rasterizationState.PNext = (*uintptr)(unsafe.Pointer(&depthClip))
 	}
 
 	// Multisample state
@@ -371,6 +384,7 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 	runtime.KeepAlive(vertexAttribs)
 	runtime.KeepAlive(colorBlendAttachments)
 	runtime.KeepAlive(dynamicStates)
+	runtime.KeepAlive(&depthClip)
 
 	if result != vk.Success {
 		return nil, fmt.Errorf("vulkan: vkCreateGraphicsPipelines failed: %d", result)
