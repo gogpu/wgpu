@@ -142,12 +142,7 @@ func TestInvalidDescriptorsAreRejected(t *testing.T) {
 				return layeredView(wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCubeArray, ArrayLayerCount: 3})
 			}},
 		}
-		for _, c := range invalidViewShapes {
-			cases = append(cases, struct {
-				name string
-				run  func() error
-			}{c.name, func() error { return viewOf(t, device, c.texture, c.view) }})
-		}
+		// The view dimension cases are TestTextureViewDimensionRules.
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				err := c.run()
