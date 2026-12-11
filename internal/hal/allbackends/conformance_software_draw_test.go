@@ -271,7 +271,9 @@ fn fs(v: VOut) -> @location(0) vec4<f32> { return v.c; }
 		{"unorm8x2", gputypes.VertexFormatUnorm8x2, []byte{51, 255}, [4]float64{0.2, 1, 0, 1}},
 		{"unorm8x4", gputypes.VertexFormatUnorm8x4, []byte{0, 51, 102, 255}, [4]float64{0, 0.2, 0.4, 1}},
 		{"snorm8x2", gputypes.VertexFormatSnorm8x2, []byte{0x81, 127}, [4]float64{-1, 1, 0, 1}},
-		{"snorm8x4", gputypes.VertexFormatSnorm8x4, []byte{0x80, 0x81, 0, 127}, [4]float64{-1, -1, 0, 1}},
+		// -128 would also read as -1, but Mesa's llvmpipe reads it as
+		// -128/127 in 8-bit formats; snorm16x4 checks that clamp.
+		{"snorm8x4", gputypes.VertexFormatSnorm8x4, []byte{0x81, 0xC1, 0, 127}, [4]float64{-1, -63.0 / 127, 0, 1}},
 		{"unorm16x2", gputypes.VertexFormatUnorm16x2, u16(13107, 65535), [4]float64{0.2, 1, 0, 1}},
 		{"unorm16x4", gputypes.VertexFormatUnorm16x4, u16(0, 13107, 26214, 65535), [4]float64{0, 0.2, 0.4, 1}},
 		{"snorm16x2", gputypes.VertexFormatSnorm16x2, u16(0x8001, 32767), [4]float64{-1, 1, 0, 1}},
@@ -301,7 +303,7 @@ fn fs(v: VOut) -> @location(0) vec4<f32> { return v.c; }
 }
 
 // confSlopedDepth draws a full-target triangle whose depth rises with x,
-// 0.03125 per pixel of an 8-pixel target, into a Depth32Float attachment
+// from 0.5 by 0.015625 per pixel of an 8-pixel target, into a Depth32Float attachment
 // with the given bias state, and returns the depth of each pixel of row 0.
 func confSlopedDepth(t *testing.T, device *wgpu.Device, bias int32, slope float32) []float64 {
 	t.Helper()
@@ -309,7 +311,7 @@ func confSlopedDepth(t *testing.T, device *wgpu.Device, bias int32, slope float3
 	const wgsl = `
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    var p = array<vec3<f32>, 3>(vec3<f32>(-1.0, -1.0, 0.125), vec3<f32>(3.0, -1.0, 0.625), vec3<f32>(-1.0, 3.0, 0.125));
+    var p = array<vec3<f32>, 3>(vec3<f32>(-1.0, -1.0, 0.5), vec3<f32>(3.0, -1.0, 0.75), vec3<f32>(-1.0, 3.0, 0.5));
     return vec4<f32>(p[i], 1.0);
 }
 `
@@ -343,8 +345,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 // TestConformanceDepthBiasSlope: WebGPU "depth bias": the biased depth is
 // z + depthBias*r + depthBiasSlopeScale*maxDepthSlope. For a float depth
-// format r is 2^(e-23), e the exponent of the primitive's largest depth: the
-// triangle's is 0.625, so r = 2^-24 and a depthBias of 2^21 adds 0.125.
+// format r is 2^(e-23), e the exponent of the primitive's largest depth.
+// Mesa takes it after clipping and NVIDIA before, so every depth of the
+// triangle, clipped or not, lies in [0.5, 1): r = 2^-24 either way, and a
+// depthBias of 2^21 adds 0.125.
 func TestConformanceDepthBiasSlope(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
 		for _, tc := range []struct {
@@ -354,27 +358,14 @@ func TestConformanceDepthBiasSlope(t *testing.T) {
 			add   float64
 		}{
 			{"none", 0, 0, 0},
-			{"slope", 0, 4, 4 * 0.03125},
-			{"negative-slope", 0, -2, -2 * 0.03125},
+			{"slope", 0, 4, 4 * 0.015625},
+			{"negative-slope", 0, -2, -2 * 0.015625},
 			{"constant", 1 << 21, 0, 0.125},
-			{"constant-and-slope", 1 << 21, 4, 0.125 + 4*0.03125},
+			{"constant-and-slope", 1 << 21, 4, 0.125 + 4*0.015625},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				// GL leaves the unit of the constant part to the driver, as
-				// TestConformanceDepthBias explains: NVIDIA's GL applies it
-				// twice over. Anything from once to twice is the bias applied.
-				constant := 0.0
-				if tc.bias != 0 {
-					constant = 0.125
-				}
 				for x, got := range confSlopedDepth(t, device, tc.bias, tc.slope) {
-					want := 0.125 + 0.03125*(float64(x)+0.5) + tc.add
-					if strings.Contains(t.Name(), "/gles") && constant != 0 {
-						if got < want-1e-4 || got > want+constant+1e-4 {
-							t.Errorf("depth (%d, 0) = %g, want %g to %g", x, got, want, want+constant)
-						}
-						continue
-					}
+					want := 0.5 + 0.015625*(float64(x)+0.5) + tc.add
 					if math.Abs(got-want) > 1e-4 {
 						t.Errorf("depth (%d, 0) = %g, want %g", x, got, want)
 					}

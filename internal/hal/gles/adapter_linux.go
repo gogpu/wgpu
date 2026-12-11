@@ -86,6 +86,10 @@ func (a *Adapter) open() (hal.OpenDevice, error) {
 
 	glslVer := GLSLVersionToNaga(a.caps.GLSLVersion, a.caps.IsES)
 
+	if seamlessCubeMapsNeedEnable(a.caps.IsES, a.caps.GLMajor, a.caps.GLMinor) {
+		glCtx.Enable(gl.TEXTURE_CUBE_MAP_SEAMLESS)
+	}
+
 	device := &Device{
 		ctx:                 a.ctx,
 		displayHandle:       a.displayHandle,

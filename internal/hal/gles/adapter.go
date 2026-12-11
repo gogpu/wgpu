@@ -63,6 +63,10 @@ func (a *Adapter) Open(_ gputypes.Features, _ gputypes.Limits) (hal.OpenDevice, 
 
 	glslVer := GLSLVersionToNaga(a.caps.GLSLVersion, a.caps.IsES)
 
+	if seamlessCubeMapsNeedEnable(a.caps.IsES, a.caps.GLMajor, a.caps.GLMinor) {
+		glCtx.Enable(gl.TEXTURE_CUBE_MAP_SEAMLESS)
+	}
+
 	device := &Device{
 		ctx:                 a.ctx,
 		vao:                 vao,

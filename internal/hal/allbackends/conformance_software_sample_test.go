@@ -7,7 +7,6 @@ package allbackends_test
 
 import (
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -172,12 +171,6 @@ func TestConformanceCubeSeam(t *testing.T) {
 		MagFilter: gputypes.FilterModeLinear, MinFilter: gputypes.FilterModeLinear,
 	}
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
-		if strings.Contains(t.Name(), "/gles") {
-			// A gap of the GL backend, not of this test: desktop GL filters
-			// each cube face on its own unless GL_TEXTURE_CUBE_MAP_SEAMLESS
-			// is enabled, which the backend does not do.
-			t.Skip("the GL backend does not enable seamless cube map filtering")
-		}
 		img := confSampleScene(t, device, size, gputypes.TextureDimension2D, gputypes.TextureViewDimensionCube,
 			"texture_cube<f32>", 2, 2, 6, texels, linear,
 			`let a = (pos.x / 16.0) * 1.5707963;

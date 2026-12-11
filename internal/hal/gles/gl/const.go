@@ -52,6 +52,7 @@ const (
 	SAMPLE_MASK                   = 0x8E51
 	PRIMITIVE_RESTART_FIXED_INDEX = 0x8D69
 	DEPTH_CLAMP                   = 0x864F
+	TEXTURE_CUBE_MAP_SEAMLESS     = 0x884F
 
 	// FRAMEBUFFER_SRGB enables the sRGB encode of writes and blends to sRGB
 	// attachments on desktop GL (3.0 core). OpenGL ES always encodes and has
