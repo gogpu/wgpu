@@ -1,7 +1,7 @@
 github.com/go-webgpu/goffi v0.6.8 h1:FjNYbHf+zvJXxbRM/PaTqwuhlgzypBNgA12Vo1updQk=
 github.com/go-webgpu/goffi v0.6.8/go.mod h1:wfoxNsJkU+5RFbV1kNN1kunhc1lFHuJKK3zpgx08/uM=
-github.com/go-webgpu/webgpu v0.5.6 h1:36X4epWKydOvWQpTRF0ezLDqR/X9uoiT+P0mqeIdAJY=
-github.com/go-webgpu/webgpu v0.5.6/go.mod h1:tMOy1qAGDVKYfnnmWtMhnnQURSVQcHG/41dCz8Wt/vg=
+github.com/go-webgpu/webgpu v0.6.0 h1:T+nV1iePjQHo8/Ic/Q/tiUyVsxztZWK2MsD6vKF5/Xw=
+github.com/go-webgpu/webgpu v0.6.0/go.mod h1:tMOy1qAGDVKYfnnmWtMhnnQURSVQcHG/41dCz8Wt/vg=
 github.com/gogpu/gpucontext v0.32.1 h1:ZSmpKWLULm6UOl3ICrBMVl5yhxV+vns+93dJrPlRuSA=
 github.com/gogpu/gpucontext v0.32.1/go.mod h1:oFqogGOr/A3enrmyHBMeCLHrixtnAcBEVsyaCHNGAow=
 github.com/gogpu/gputypes v0.9.2 h1:BAYj+U3bfPKIhQEBjbLkaHM8I996fmDp3UAV2MdAH5w=
