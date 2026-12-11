@@ -723,10 +723,13 @@ func queryDownlevelFlags(glCtx *gl.Context, exts map[string]bool, glMajor, glMin
 		flags |= gputypes.DownlevelFlagsIndirectExecution
 	}
 
-	// GL 4.0+ / OES_draw_buffers_indexed / GL_EXT_draw_buffers_indexed
+	// GL 4.0+ / ES 3.2+ / OES_draw_buffers_indexed / EXT_draw_buffers_indexed,
+	// or desktop GL 3.0+ (glEnablei, glColorMaski) with ARB_draw_buffers_blend
+	// for the blend calls.
 	if glVersionAtLeast(glMajor, glMinor, isES, [2]int{3, 2}, [2]int{4, 0}) ||
 		hasExtension(exts, "OES_draw_buffers_indexed", "GL_OES_draw_buffers_indexed",
-			"EXT_draw_buffers_indexed", "GL_EXT_draw_buffers_indexed") {
+			"EXT_draw_buffers_indexed", "GL_EXT_draw_buffers_indexed") ||
+		(!isES && glMajor >= 3 && hasExtension(exts, "ARB_draw_buffers_blend", "GL_ARB_draw_buffers_blend")) {
 		flags |= gputypes.DownlevelFlagsIndependentBlend
 	}
 
@@ -759,9 +762,12 @@ func queryDownlevelFlags(glCtx *gl.Context, exts map[string]bool, glMajor, glMin
 		// own format. Rust wgpu-hal offers VIEW_FORMATS on Vulkan only.
 	}
 
-	// GL 4.3+ / ARB_polygon_offset_clamp
-	if glVersionAtLeast(glMajor, glMinor, isES, [2]int{0, 0}, [2]int{4, 3}) ||
-		hasExtension(exts, "ARB_polygon_offset_clamp", "GL_ARB_polygon_offset_clamp") {
+	// glPolygonOffsetClamp: GL 4.6 / ARB_polygon_offset_clamp, or
+	// EXT_polygon_offset_clamp, which ES has too. It is not in GL 4.3, which
+	// this flag was offered from without the call ever being made.
+	if (!isES && glVersionAtLeast(glMajor, glMinor, isES, [2]int{0, 0}, [2]int{4, 6})) ||
+		hasExtension(exts, "ARB_polygon_offset_clamp", "GL_ARB_polygon_offset_clamp",
+			"EXT_polygon_offset_clamp", "GL_EXT_polygon_offset_clamp") {
 		flags |= gputypes.DownlevelFlagsDepthBiasClamp
 	}
 

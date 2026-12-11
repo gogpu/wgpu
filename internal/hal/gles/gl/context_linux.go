@@ -61,6 +61,7 @@ var (
 	cifVoid3UUF          types.CallInterface // void fn(uint32, uint32, float32) - SamplerParameterf
 	cifVoid1Float        types.CallInterface // void fn(float32) - ClearDepthf
 	cifVoid2Float        types.CallInterface // void fn(float32, float32) - DepthRangef
+	cifVoid3Float        types.CallInterface // void fn(float32, float32, float32) - PolygonOffsetClamp
 	cifVoid1Double       types.CallInterface // void fn(float64) - glClearDepth
 	cifVoid2Double       types.CallInterface // void fn(float64, float64) - glDepthRange
 	cifVoid10TexImg3D    types.CallInterface // void fn(uint32, int32*6, uint32, uint32, void*) - TexImage3D
@@ -157,6 +158,18 @@ func initCommonCallInterfaces() error {
 	err = ffi.PrepareCallInterface(&cifVoid2Float, types.DefaultCall,
 		types.VoidTypeDescriptor,
 		[]*types.TypeDescriptor{
+			types.FloatTypeDescriptor,
+			types.FloatTypeDescriptor,
+		})
+	if err != nil {
+		return err
+	}
+
+	// void fn(float32, float32, float32) - glPolygonOffsetClamp
+	err = ffi.PrepareCallInterface(&cifVoid3Float, types.DefaultCall,
+		types.VoidTypeDescriptor,
+		[]*types.TypeDescriptor{
+			types.FloatTypeDescriptor,
 			types.FloatTypeDescriptor,
 			types.FloatTypeDescriptor,
 		})
@@ -764,6 +777,7 @@ type Context struct {
 	glBlendFuncSeparatei     unsafe.Pointer
 	glBlendEquationSeparatei unsafe.Pointer
 	glPolygonOffset          unsafe.Pointer
+	glPolygonOffsetClamp     unsafe.Pointer
 	glSampleMaski            unsafe.Pointer
 	glBlendColor             unsafe.Pointer
 
@@ -1004,12 +1018,19 @@ func (c *Context) Load(getProcAddr ProcAddressFunc) error {
 	c.glBlendFuncSeparate = getProcAddr("glBlendFuncSeparate")
 	c.glBlendEquation = getProcAddr("glBlendEquation")
 	c.glBlendEquationSeparate = getProcAddr("glBlendEquationSeparate")
-	c.glEnablei = getProcAddr("glEnablei")
-	c.glDisablei = getProcAddr("glDisablei")
-	c.glColorMaski = getProcAddr("glColorMaski")
-	c.glBlendFuncSeparatei = getProcAddr("glBlendFuncSeparatei")
-	c.glBlendEquationSeparatei = getProcAddr("glBlendEquationSeparatei")
+	// The per-draw-buffer calls are core in GL 4.0 and ES 3.2 and come from
+	// ARB_draw_buffers_blend, EXT_draw_buffers_indexed or
+	// OES_draw_buffers_indexed before that, under suffixed names.
+	c.glEnablei = firstProcAddr(getProcAddr, "glEnablei", "glEnableiEXT", "glEnableiOES")
+	c.glDisablei = firstProcAddr(getProcAddr, "glDisablei", "glDisableiEXT", "glDisableiOES")
+	c.glColorMaski = firstProcAddr(getProcAddr, "glColorMaski", "glColorMaskiEXT", "glColorMaskiOES")
+	c.glBlendFuncSeparatei = firstProcAddr(getProcAddr, "glBlendFuncSeparatei",
+		"glBlendFuncSeparateiARB", "glBlendFuncSeparateiEXT", "glBlendFuncSeparateiOES")
+	c.glBlendEquationSeparatei = firstProcAddr(getProcAddr, "glBlendEquationSeparatei",
+		"glBlendEquationSeparateiARB", "glBlendEquationSeparateiEXT", "glBlendEquationSeparateiOES")
 	c.glPolygonOffset = getProcAddr("glPolygonOffset")
+	// Core in GL 4.6; EXT_polygon_offset_clamp before that and on ES.
+	c.glPolygonOffsetClamp = firstProcAddr(getProcAddr, "glPolygonOffsetClamp", "glPolygonOffsetClampEXT")
 	c.glSampleMaski = getProcAddr("glSampleMaski")
 	c.glBlendColor = getProcAddr("glBlendColor")
 
@@ -2404,6 +2425,16 @@ func (c *Context) BlendEquationSeparate(modeRGB, modeAlpha uint32) {
 	_, _ = ffi.CallFunction(&cifVoid2UU, c.glBlendEquationSeparate, nil, args[:])
 }
 
+// firstProcAddr returns the address of the first of names the context has.
+func firstProcAddr(getProcAddr ProcAddressFunc, names ...string) unsafe.Pointer {
+	for _, name := range names {
+		if p := getProcAddr(name); p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
 // SupportsIndexedDrawBufferState reports whether blend state and the color
 // mask can be set per draw buffer (GL 4.0+, ES 3.2+).
 func (c *Context) SupportsIndexedDrawBufferState() bool {
@@ -2486,6 +2517,16 @@ func (c *Context) PolygonOffset(factor, units float32) {
 	}
 	args := [2]unsafe.Pointer{unsafe.Pointer(&factor), unsafe.Pointer(&units)}
 	_, _ = ffi.CallFunction(&cifVoid2Float, c.glPolygonOffset, nil, args[:])
+}
+
+// PolygonOffsetClamp is PolygonOffset with a bound on the offset. No-op if
+// not supported.
+func (c *Context) PolygonOffsetClamp(factor, units, clamp float32) {
+	if c.glPolygonOffsetClamp == nil {
+		return
+	}
+	args := [3]unsafe.Pointer{unsafe.Pointer(&factor), unsafe.Pointer(&units), unsafe.Pointer(&clamp)}
+	_, _ = ffi.CallFunction(&cifVoid3Float, c.glPolygonOffsetClamp, nil, args[:])
 }
 
 // SupportsSampleMask reports whether glSampleMaski exists (GL 3.2+, ES 3.1+).

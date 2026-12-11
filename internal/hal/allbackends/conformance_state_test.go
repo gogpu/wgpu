@@ -8,7 +8,6 @@ package allbackends_test
 import (
 	"encoding/binary"
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -61,17 +60,54 @@ func TestConformanceDepthBias(t *testing.T) {
 				submit(t, device, enc)
 				raw := confReadAspect(t, device, depth, 0, 0, confSize, confSize, 2, gputypes.TextureAspectDepthOnly)
 				got := float64(binary.LittleEndian.Uint16(raw[(32*confSize+32)*2:])) / 65535
-				// GL leaves the unit of a polygon offset to the driver ("the
-				// smallest value guaranteed to produce a resolvable offset"):
-				// Mesa uses one depth step as Vulkan does, NVIDIA's GL two on
-				// a 16-bit buffer. Anything between is the bias applied.
-				offset, wantOffset := got-0.5, tc.want-0.5
-				if strings.Contains(t.Name(), "/gles") && wantOffset != 0 {
-					if ratio := offset / wantOffset; ratio < 0.96 || ratio > 2.04 {
-						t.Errorf("depth = %.4f, want %.4f to %.4f", got, tc.want, 0.5+2*wantOffset)
-					}
-					return
+				if math.Abs(got-tc.want) > 0.01 {
+					t.Errorf("depth = %.4f, want %.4f", got, tc.want)
 				}
+			})
+		}
+	})
+}
+
+// TestConformanceDepthBiasClamp draws at depth 0.5 with a constant bias worth
+// 0.25 and a clamp of 0.1: the depth written is 0.6. The pipeline needs
+// DownlevelFlagsDepthBiasClamp, so an adapter without it is skipped.
+func TestConformanceDepthBiasClamp(t *testing.T) {
+	forEachOverrideBackend(t, gputypes.DownlevelFlagsDepthBiasClamp, func(t *testing.T, device *wgpu.Device) {
+		for _, tc := range []struct {
+			name  string
+			bias  int32
+			clamp float32
+			want  float64
+		}{
+			{"positive", 16384, 0.1, 0.6},
+			{"negative", -16384, -0.1, 0.4},
+			{"clamp above the bias", 16384, 0.4, 0.75},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				depth := confTexture(t, device, confTexDesc{format: gputypes.TextureFormatDepth16Unorm,
+					usage: wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageCopySrc})
+				view := confView(t, device, depth, nil)
+				p := confPipeline(t, device, confShader, "vs_full", "", 0, func(d *wgpu.RenderPipelineDescriptor) {
+					d.DepthStencil = &wgpu.DepthStencilState{
+						Format: gputypes.TextureFormatDepth16Unorm, DepthWriteEnabled: true,
+						DepthCompare: gputypes.CompareFunctionAlways,
+						StencilFront: wgpu.StencilFaceState{Compare: gputypes.CompareFunctionAlways},
+						StencilBack:  wgpu.StencilFaceState{Compare: gputypes.CompareFunctionAlways},
+						DepthBias:    tc.bias, DepthBiasClamp: tc.clamp,
+					}
+				})
+				enc := newEncoder(t, device)
+				confPass(t, enc, &wgpu.RenderPassDescriptor{
+					DepthStencilAttachment: &wgpu.RenderPassDepthStencilAttachment{
+						View: view, DepthLoadOp: gputypes.LoadOpClear, DepthStoreOp: gputypes.StoreOpStore, DepthClearValue: 1,
+					},
+				}, func(pass *wgpu.RenderPassEncoder) {
+					pass.SetPipeline(p)
+					pass.Draw(gputypes.DrawArgs{VertexCount: 3, InstanceCount: 1})
+				})
+				submit(t, device, enc)
+				raw := confReadAspect(t, device, depth, 0, 0, confSize, confSize, 2, gputypes.TextureAspectDepthOnly)
+				got := float64(binary.LittleEndian.Uint16(raw[(32*confSize+32)*2:])) / 65535
 				if math.Abs(got-tc.want) > 0.01 {
 					t.Errorf("depth = %.4f, want %.4f", got, tc.want)
 				}

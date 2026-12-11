@@ -530,6 +530,43 @@ func isStencilEnabled(ds *hal.DepthStencilState) bool {
 	return !stencilFaceIgnored(ds.StencilFront) || !stencilFaceIgnored(ds.StencilBack)
 }
 
+// RenderPipelineDownlevelFlags returns the downlevel flags a render pipeline
+// descriptor needs beyond the baseline: DownlevelFlagsIndependentBlend when
+// its color targets differ in blend state or write mask, and
+// DownlevelFlagsDepthBiasClamp for a depth bias clamp other than 0. A backend
+// without the flag cannot do either, and applied target 0's state to every
+// target or dropped the clamp without a word.
+//
+// Rust wgpu-core create_render_pipeline requires the same two flags (it
+// compares whole color targets; a format difference alone needs no flag
+// here, since no backend ties formats together).
+func RenderPipelineDownlevelFlags(desc *hal.RenderPipelineDescriptor) gputypes.DownlevelFlags {
+	var flags gputypes.DownlevelFlags
+	if desc == nil {
+		return flags
+	}
+	if desc.DepthStencil != nil && desc.DepthStencil.DepthBiasClamp != 0 {
+		flags |= gputypes.DownlevelFlagsDepthBiasClamp
+	}
+	if desc.Fragment != nil && len(desc.Fragment.Targets) > 1 {
+		first := &desc.Fragment.Targets[0]
+		for i := range desc.Fragment.Targets[1:] {
+			if !sameBlendAndWriteMask(first, &desc.Fragment.Targets[i+1]) {
+				flags |= gputypes.DownlevelFlagsIndependentBlend
+				break
+			}
+		}
+	}
+	return flags
+}
+
+func sameBlendAndWriteMask(a, b *gputypes.ColorTargetState) bool {
+	if a.WriteMask != b.WriteMask || (a.Blend == nil) != (b.Blend == nil) {
+		return false
+	}
+	return a.Blend == nil || *a.Blend == *b.Blend
+}
+
 // ValidateRenderPipelineDescriptor validates a render pipeline descriptor against device limits and features.
 // Returns nil if valid, or a *CreateRenderPipelineError describing the first validation failure.
 func ValidateRenderPipelineDescriptor(desc *hal.RenderPipelineDescriptor, limits gputypes.Limits, features gputypes.Features) error {

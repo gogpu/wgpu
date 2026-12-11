@@ -1126,6 +1126,9 @@ func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, ext
 	if err := core.ValidateRenderPipelineDescriptor(halDesc, d.core.Limits, d.core.Features); err != nil {
 		return nil, err
 	}
+	if err := d.core.RequireDownlevelFlags(core.RenderPipelineDownlevelFlags(halDesc)); err != nil {
+		return nil, fmt.Errorf("wgpu: CreateRenderPipeline %q: %w", halDesc.Label, err)
+	}
 	resolveDepthCompare(halDesc.DepthStencil) // after validation: its absence is checked there
 
 	if err := validateRenderStageOverrides(halDesc, extras); err != nil {

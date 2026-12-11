@@ -48,6 +48,16 @@ type Device struct {
 	// context can create TEXTURE_CUBE_MAP_ARRAY textures (textureTarget).
 	cubeArrays bool
 
+	// independentBlend and depthBiasClamp are the adapter's
+	// DownlevelFlagsIndependentBlend and DownlevelFlagsDepthBiasClamp: the
+	// context has the per-draw-buffer blend calls and glPolygonOffsetClamp.
+	independentBlend bool
+	depthBiasClamp   bool
+
+	// depthBiasUnitScale turns a WebGPU depth bias into the driver's
+	// glPolygonOffset units (measureDepthBiasUnitScale).
+	depthBiasUnitScale float32
+
 	// depthStencilTextureMode: the context has DEPTH_STENCIL_TEXTURE_MODE (ES
 	// 3.1, GL 4.3), which selects the aspect a combined depth-stencil texture
 	// samples (bindSampledTexture).
@@ -625,6 +635,9 @@ func (d *Device) CreateRenderPipeline(desc *RenderPipelineDescriptor) (hal.Rende
 		depthStencil:      desc.DepthStencil,
 		multisample:       desc.Multisample,
 		unclippedDepth:    desc.Primitive.UnclippedDepth,
+		independentBlend:  d.independentBlend,
+		depthBiasClamp:    d.depthBiasClamp,
+		depthBiasUnit:     d.depthBiasUnitScale,
 		colorTargets:      colorTargets,
 		vertexBuffers:     desc.Vertex.Buffers,
 		// -1 when the vertex shader reads no instance_index or uses

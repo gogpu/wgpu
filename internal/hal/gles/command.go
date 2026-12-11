@@ -664,6 +664,9 @@ func (e *RenderPassEncoder) SetPipeline(pipeline hal.RenderPipeline) {
 			stencilRef:   e.stencilRef,
 			multisample:  p.multisample,
 			unclipped:    p.unclippedDepth,
+			indexedBlend: p.independentBlend,
+			biasClamp:    p.depthBiasClamp,
+			biasUnit:     p.depthBiasUnit,
 		},
 	)
 	e.encoder.setPipelineSamplers(&p.samplerBindMap)
@@ -1483,7 +1486,10 @@ type SetPipelineStateCommand struct {
 	colorTargets []ColorTargetDesc // per-target blend/write-mask for MRT
 	stencilRef   uint32
 	multisample  gputypes.MultisampleState
-	unclipped    bool // Primitive.UnclippedDepth
+	unclipped    bool    // Primitive.UnclippedDepth
+	indexedBlend bool    // the context has the per-draw-buffer blend calls
+	biasClamp    bool    // the context has glPolygonOffsetClamp
+	biasUnit     float32 // glPolygonOffset units per WebGPU depth bias unit; 0 reads as 1
 }
 
 func (c *SetPipelineStateCommand) Execute(ctx *gl.Context) {
@@ -1618,9 +1624,10 @@ func (c *SetPipelineStateCommand) applyColorTargets(ctx *gl.Context) {
 		return
 	}
 
-	// Targets that differ get per-draw-buffer state. Where the indexed calls
-	// do not exist (GL below 4.0, ES below 3.2) target 0 still applies to all.
-	if !c.colorTargetsUniform() && ctx.SupportsIndexedDrawBufferState() {
+	// Targets that differ get per-draw-buffer state. Core refuses such a
+	// pipeline on a device without DownlevelFlagsIndependentBlend, so the
+	// calls exist whenever the targets differ.
+	if !c.colorTargetsUniform() && c.indexedBlend && ctx.SupportsIndexedDrawBufferState() {
 		for i, ct := range c.colorTargets {
 			applyIndexedColorTarget(ctx, uint32(i), ct)
 		}
@@ -1662,12 +1669,22 @@ func (c *SetPipelineStateCommand) applyDepthStencilState(ctx *gl.Context) {
 		return
 	}
 
-	// Depth bias: glPolygonOffset takes the slope scale and the constant in
-	// the same units WebGPU does. Core GL has no clamp (glPolygonOffsetClamp
-	// is GL 4.6), so DepthBiasClamp is not applied, as in Rust wgpu-hal.
+	// Depth bias: glPolygonOffset takes the slope scale as WebGPU does and
+	// the constant in units whose size is the driver's choice; biasUnit is
+	// the device's measurement of it. A clamp needs glPolygonOffsetClamp (GL 4.6
+	// or EXT_polygon_offset_clamp); core refuses a pipeline with one on a
+	// device without DownlevelFlagsDepthBiasClamp.
 	if c.depthStencil.DepthBias != 0 || c.depthStencil.DepthBiasSlopeScale != 0 {
 		ctx.Enable(gl.POLYGON_OFFSET_FILL)
-		ctx.PolygonOffset(c.depthStencil.DepthBiasSlopeScale, float32(c.depthStencil.DepthBias))
+		units := float32(c.depthStencil.DepthBias)
+		if c.biasUnit != 0 {
+			units *= c.biasUnit
+		}
+		if c.depthStencil.DepthBiasClamp != 0 && c.biasClamp {
+			ctx.PolygonOffsetClamp(c.depthStencil.DepthBiasSlopeScale, units, c.depthStencil.DepthBiasClamp)
+		} else {
+			ctx.PolygonOffset(c.depthStencil.DepthBiasSlopeScale, units)
+		}
 	} else {
 		ctx.Disable(gl.POLYGON_OFFSET_FILL)
 	}
