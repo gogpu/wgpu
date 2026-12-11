@@ -503,20 +503,47 @@ func (i *Instance) subgroupProperties(device vk.PhysicalDevice, s *extendedFeatu
 	return subgroup
 }
 
-// driverID returns the driver of the physical device from
-// VkPhysicalDeviceDriverProperties (Vulkan 1.2 or VK_KHR_driver_properties),
-// or 0 when the device cannot report it.
-func (i *Instance) driverID(device vk.PhysicalDevice, s *extendedFeatureSupport) vk.DriverId {
-	if s.apiVersion < vkMakeVersion(1, 2, 0) && !s.extensions[extDriverProperties] {
-		return 0
-	}
+// driverProperties returns VkPhysicalDeviceDriverProperties of the physical
+// device (Vulkan 1.2 or VK_KHR_driver_properties), and false when the device
+// cannot report them.
+func (i *Instance) driverProperties(device vk.PhysicalDevice, s *extendedFeatureSupport) (vk.PhysicalDeviceDriverProperties, bool) {
 	driver := vk.PhysicalDeviceDriverProperties{SType: vk.StructureTypePhysicalDeviceDriverProperties}
+	if s.apiVersion < vkMakeVersion(1, 2, 0) && !s.extensions[extDriverProperties] {
+		return driver, false
+	}
 	props2 := vk.PhysicalDeviceProperties2{
 		SType: vk.StructureTypePhysicalDeviceProperties2,
 		PNext: (*uintptr)(unsafe.Pointer(&driver)),
 	}
 	i.cmds.GetPhysicalDeviceProperties2(device, &props2)
+	driver.PNext = nil
+	return driver, true
+}
+
+// driverID returns the driver of the physical device from
+// VkPhysicalDeviceDriverProperties, or 0 when the device cannot report it.
+func (i *Instance) driverID(device vk.PhysicalDevice, s *extendedFeatureSupport) vk.DriverId {
+	driver, _ := i.driverProperties(device, s)
 	return driver.DriverID
+}
+
+// driverStrings returns AdapterInfo.Driver and DriverInfo: the driver's name
+// and its version string from VkPhysicalDeviceDriverProperties (for example
+// "NVIDIA" and "580.95.05", or "llvmpipe" and "Mesa 26.2.8 (LLVM 21.1.8)"),
+// as Rust wgpu-hal reports them. A driver that cannot report them, or leaves
+// them empty, keeps "Vulkan" and the API version.
+func driverStrings(driver *vk.PhysicalDeviceDriverProperties, ok bool, apiVersion uint32) (name, info string) {
+	if ok {
+		name = cStringToGo(driver.DriverName[:])
+		info = cStringToGo(driver.DriverInfo[:])
+	}
+	if name == "" {
+		name = "Vulkan"
+	}
+	if info == "" {
+		info = fmt.Sprintf("Vulkan %d.%d.%d", vkVersionMajor(apiVersion), vkVersionMinor(apiVersion), vkVersionPatch(apiVersion))
+	}
+	return name, info
 }
 
 // intelIGPUOutdatedForRobustness2 reports an Intel integrated GPU on the
