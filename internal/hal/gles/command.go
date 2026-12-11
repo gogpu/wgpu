@@ -50,6 +50,8 @@ type CommandEncoder struct {
 	// maxColorAttachments is Device.maxColorAttachments.
 	maxColorAttachments uint32
 	samplers            samplerState
+	// isES is Device.isES: GL_FRAMEBUFFER_SRGB does not exist on ES.
+	isES bool
 }
 
 // BeginEncoding begins command recording.
@@ -221,6 +223,7 @@ func (e *CommandEncoder) CopyTextureToTexture(src, dst hal.Texture, regions []ha
 			copySize:  [3]uint32{region.Size.Width, region.Size.Height, region.Size.DepthOrArrayLayers},
 			srcMip:    region.SrcBase.MipLevel,
 			dstMip:    region.DstBase.MipLevel,
+			isES:      e.isES,
 		})
 	}
 }
@@ -280,6 +283,11 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 	} else if desc.DepthStencilAttachment != nil {
 		e.setupDepthOnlyTarget(desc.DepthStencilAttachment, rpe)
 	}
+
+	// A pass starts with the scissor covering its whole target. GL keeps the
+	// scissor test across framebuffers, so the rect a previous pass set
+	// clipped the draws of this one.
+	e.commands = append(e.commands, &ResetScissorCommand{})
 
 	// Set draw buffers for MRT. Matches Rust wgpu-hal GLES
 	// SetDrawColorBuffers (command.rs:643-646, queue.rs:1202-1207).
@@ -444,17 +452,35 @@ func (e *CommandEncoder) setupOffscreenTarget(
 		maxDepth: 1,
 	})
 
-	// Record MSAA resolve target if present (attachment 0 only).
-	ca := desc.ColorAttachments[0]
-	if resolveView, ok := ca.ResolveTarget.(*TextureView); ok && ca.ResolveTarget != nil {
-		if resolveView.texture != nil {
-			rpe.msaaTexture = tv.texture
-			rpe.resolveTexture = resolveView.texture
-		} else if resolveView.isSurface {
+	// Record the MSAA resolve of every attachment that has a resolve target:
+	// the view's own mip level and layer, not the texture's first. Only
+	// attachment 0 can resolve into a surface.
+	for i, ca := range desc.ColorAttachments {
+		src, ok := ca.View.(*TextureView)
+		resolveView, rok := ca.ResolveTarget.(*TextureView)
+		if !ok || !rok || src.texture == nil || resolveView == nil {
+			continue
+		}
+		switch {
+		case resolveView.texture != nil:
+			rpe.resolves = append(rpe.resolves, msaaResolve{
+				src: src.texture, srcLayer: colorAttachmentLayer(src, ca.DepthSlice),
+				dst: resolveView.texture, dstMip: resolveView.baseMip, dstLayer: resolveView.baseLayer,
+			})
+		case resolveView.isSurface && i == 0:
 			rpe.msaaTexture = tv.texture
 			rpe.resolveToSurface = true
 		}
 	}
+}
+
+// msaaResolve is one color attachment's resolve at the end of a pass.
+type msaaResolve struct {
+	src      *Texture // the multisampled attachment
+	srcLayer uint32
+	dst      *Texture // the resolve target and the subresource its view names
+	dstMip   uint32
+	dstLayer uint32
 }
 
 // setupDepthOnlyTarget binds the framebuffer of a pass without color
@@ -543,9 +569,9 @@ type RenderPassEncoder struct {
 	indexOffset uint64
 
 	// MSAA resolve state: set during BeginRenderPass when ResolveTarget is present.
-	msaaTexture      *Texture // The MSAA color texture (source for resolve)
-	resolveTexture   *Texture // The single-sample resolve target (nil when resolveToSurface)
-	resolveToSurface bool     // True when resolve target is the default framebuffer (FBO 0)
+	msaaTexture      *Texture      // The MSAA color texture (source for resolve)
+	resolves         []msaaResolve // Resolves into textures, one per attachment that has one
+	resolveToSurface bool          // True when resolve target is the default framebuffer (FBO 0)
 
 	// End-of-pass timestamp write (deferred to End()).
 	endTimestampQuerySet hal.QuerySet
@@ -566,10 +592,8 @@ func (e *RenderPassEncoder) resolveTargetSurface() *Surface {
 }
 
 // emitMSAAResolve appends the appropriate MSAAResolveCommand when the pass has
-// an MSAA resolve target. Must only be called when e.msaaTexture != nil.
+// MSAA resolve targets.
 func (e *RenderPassEncoder) emitMSAAResolve() {
-	w := int32(e.msaaTexture.size.Width)
-	h := int32(e.msaaTexture.size.Height)
 	if e.resolveToSurface {
 		// Resolve into the Surface's swapchain offscreen FBO (not FBO 0).
 		// The Y-flip happens once at Present time (Queue.Present), not here.
@@ -577,18 +601,16 @@ func (e *RenderPassEncoder) emitMSAAResolve() {
 			msaaTexture:      e.msaaTexture,
 			resolveToSurface: true,
 			surface:          e.resolveTargetSurface(),
-			width:            w,
-			height:           h,
+			width:            int32(e.msaaTexture.size.Width),
+			height:           int32(e.msaaTexture.size.Height),
 		})
-		return
 	}
-	if e.resolveTexture != nil {
-		// Resolve into an offscreen texture FBO.
+	for _, r := range e.resolves {
 		e.encoder.commands = append(e.encoder.commands, &MSAAResolveCommand{
-			msaaTexture:    e.msaaTexture,
-			resolveTexture: e.resolveTexture,
-			width:          w,
-			height:         h,
+			msaaTexture: r.src,
+			resolve:     r,
+			width:       int32(r.src.size.Width),
+			height:      int32(r.src.size.Height),
 		})
 	}
 }
@@ -600,7 +622,7 @@ func (e *RenderPassEncoder) emitMSAAResolve() {
 func (e *RenderPassEncoder) End() {
 	e.disableVertexAttribs()
 
-	if e.msaaTexture != nil {
+	if e.msaaTexture != nil || len(e.resolves) > 0 {
 		e.emitMSAAResolve()
 	}
 
@@ -643,6 +665,12 @@ func (e *RenderPassEncoder) SetPipeline(pipeline hal.RenderPipeline) {
 			depthStencil: p.depthStencil,
 			colorTargets: p.colorTargets,
 			stencilRef:   e.stencilRef,
+			multisample:  p.multisample,
+			unclipped:    p.unclippedDepth,
+			indexedBlend: p.independentBlend,
+			biasClamp:    p.depthBiasClamp,
+			biasUnit:     p.depthBiasUnit,
+			caps:         p.stateCaps,
 		},
 	)
 	e.encoder.setPipelineSamplers(&p.samplerBindMap)
@@ -854,6 +882,13 @@ func (e *RenderPassEncoder) topology() gputypes.PrimitiveTopology {
 	return e.pipeline.primitiveTopology
 }
 
+// needsRestartIndex reports whether an indexed draw with the current
+// pipeline sets GL_PRIMITIVE_RESTART's index (setRestartIndex): a strip on
+// a context without GL_PRIMITIVE_RESTART_FIXED_INDEX.
+func (e *RenderPassEncoder) needsRestartIndex() bool {
+	return e.pipeline != nil && !e.pipeline.stateCaps.fixedIndexRestart && isStripTopology(e.pipeline.primitiveTopology)
+}
+
 // Draw draws primitives.
 func (e *RenderPassEncoder) Draw(args gputypes.DrawArgs) {
 	e.prepareDraw(args.FirstInstance)
@@ -882,6 +917,7 @@ func (e *RenderPassEncoder) DrawIndexed(args gputypes.DrawIndexedArgs) {
 		topology:              e.topology(),
 		fullInstancing:        e.encoder.fullInstancing,
 		firstInstanceLocation: e.firstInstanceLocation(),
+		restartIndex:          e.needsRestartIndex(),
 	})
 }
 
@@ -925,6 +961,7 @@ func (e *RenderPassEncoder) DrawIndexedIndirect(buffer hal.Buffer, offset uint64
 		indexFormat:           e.indexFormat,
 		topology:              e.topology(),
 		firstInstanceLocation: e.firstInstanceLocation(),
+		restartIndex:          e.needsRestartIndex(),
 	}
 	if e.indexBuffer != nil && e.indexOffset != 0 {
 		cmd.indexBuffer = e.indexBuffer.id
@@ -1032,9 +1069,21 @@ type ClearBufferCommand struct {
 	size   uint64
 }
 
-func (c *ClearBufferCommand) Execute(_ *gl.Context) {
-	// Note: glClearBufferSubData requires GL 4.3+ / GLES 3.1+.
-	// For older versions, map buffer and memset, or use compute shader.
+// Execute zeroes the range with glBufferSubData, as Rust wgpu-hal does:
+// glClearBufferSubData needs desktop GL 4.3 and does not exist on OpenGL ES
+// (ES's glClearBuffer{iv,uiv,fv,fi} clear framebuffer attachments, not
+// buffer objects). The command used to do nothing, so a cleared buffer kept
+// its contents.
+func (c *ClearBufferCommand) Execute(ctx *gl.Context) {
+	if c.buffer == nil || c.buffer.id == 0 || c.size == 0 ||
+		c.offset > c.buffer.size || c.size > c.buffer.size-c.offset {
+		return
+	}
+	zeros := make([]byte, c.size)
+	ctx.BindBuffer(gl.COPY_WRITE_BUFFER, c.buffer.id)
+	ctx.BufferSubData(gl.COPY_WRITE_BUFFER, int(c.offset), len(zeros), unsafe.Pointer(&zeros[0]))
+	ctx.BindBuffer(gl.COPY_WRITE_BUFFER, 0)
+	c.buffer.data = nil // a readback shadow no longer matches the GL buffer
 }
 
 // BindVAOCommand binds a vertex array object.
@@ -1235,10 +1284,10 @@ func (c *AttachDepthStencilToFBOCommand) Execute(ctx *gl.Context) {
 // with srcY0=height, srcY1=0 before SwapBuffers. Mirrors Rust wgpu-hal:
 // MSAA resolve lands in an offscreen target, present blit un-flips.
 type MSAAResolveCommand struct {
-	msaaTexture      *Texture // MSAA source texture (SampleCount > 1)
-	resolveTexture   *Texture // Single-sample resolve target (nil when resolveToSurface)
-	resolveToSurface bool     // True to resolve into the Surface's swapchain FBO
-	surface          *Surface // Surface owning the swapchain FBO (resolveToSurface only)
+	msaaTexture      *Texture    // MSAA source texture (SampleCount > 1)
+	resolve          msaaResolve // Source and target subresource (when !resolveToSurface)
+	resolveToSurface bool        // True to resolve into the Surface's swapchain FBO
+	surface          *Surface    // Surface owning the swapchain FBO (resolveToSurface only)
 	width, height    int32
 }
 
@@ -1248,25 +1297,30 @@ func (c *MSAAResolveCommand) Execute(ctx *gl.Context) {
 	// are copied, leaving the rest of the surface black (gg#226).
 	ctx.Disable(gl.SCISSOR_TEST)
 
-	// Bind MSAA FBO as read source.
-	ctx.BindFramebuffer(gl.READ_FRAMEBUFFER, c.msaaTexture.fbo)
-
-	// Bind the draw target.
-	if c.resolveToSurface {
-		// Resolve into the Surface's swapchain offscreen FBO. The Y-flip is
-		// performed at Present time, not here, so the resolve is a straight
-		// (non-flipped) MSAA resolve.
-		var drawFBO uint32
-		if c.surface != nil {
-			drawFBO = c.surface.swapchainFBO
-		}
-		ctx.BindFramebuffer(gl.DRAW_FRAMEBUFFER, drawFBO)
-	} else if !c.ensureResolveFBO(ctx) {
+	if !c.resolveToSurface {
+		// Into a texture: the subresource the resolve view names, through
+		// framebuffers of its own. The pass framebuffer holds only attachment
+		// 0 as its read buffer, and a framebuffer kept on the resolve texture
+		// stayed attached to whatever level an earlier pass resolved into.
+		r := c.resolve
+		blitColorLayer(ctx, r.src, 0, r.srcLayer, r.dst, r.dstMip, r.dstLayer,
+			[2]int32{}, [2]int32{}, c.width, c.height)
+		ctx.BindFramebuffer(gl.READ_FRAMEBUFFER, 0)
+		ctx.BindFramebuffer(gl.DRAW_FRAMEBUFFER, 0)
 		return
 	}
 
-	// Straight MSAA resolve — no Y-flip. Both source and destination use the
-	// same upside-down orientation; Queue.Present un-flips at SwapBuffers time.
+	// Bind MSAA FBO as read source.
+	ctx.BindFramebuffer(gl.READ_FRAMEBUFFER, c.msaaTexture.fbo)
+
+	// Resolve into the Surface's swapchain offscreen FBO. The Y-flip is
+	// performed at Present time, not here, so the resolve is a straight
+	// (non-flipped) MSAA resolve.
+	var drawFBO uint32
+	if c.surface != nil {
+		drawFBO = c.surface.swapchainFBO
+	}
+	ctx.BindFramebuffer(gl.DRAW_FRAMEBUFFER, drawFBO)
 	ctx.BlitFramebuffer(
 		0, 0, c.width, c.height,
 		0, 0, c.width, c.height,
@@ -1278,26 +1332,37 @@ func (c *MSAAResolveCommand) Execute(ctx *gl.Context) {
 	ctx.BindFramebuffer(gl.DRAW_FRAMEBUFFER, 0)
 }
 
-// ensureResolveFBO lazily creates the resolve FBO and binds it as draw target.
-// Returns false if the FBO creation fails.
-//
-// The FBO is created on GL_DRAW_FRAMEBUFFER only: GL_FRAMEBUFFER would also
-// replace the READ binding (the MSAA source bound by Execute), and the first
-// resolve into each new texture then blitted the texture onto itself
-// (P1-GLES-013). Rust wgpu-hal binds READ and DRAW explicitly for every blit.
-func (c *MSAAResolveCommand) ensureResolveFBO(ctx *gl.Context) bool {
-	if c.resolveTexture.fbo == 0 {
-		fbo := ctx.GenFramebuffers(1)
-		ctx.BindFramebuffer(gl.DRAW_FRAMEBUFFER, fbo)
-		ctx.FramebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
-			c.resolveTexture.target, c.resolveTexture.id, 0)
-		if ctx.CheckFramebufferStatus(gl.DRAW_FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE {
-			ctx.DeleteFramebuffers(fbo)
-			return false
-		}
-		c.resolveTexture.fbo = fbo
+// blitColorLayer copies a width x height block of one mip level and layer of
+// src to one of dst with glBlitFramebuffer, which also resolves a
+// multisampled source. Each side gets a temporary framebuffer with the
+// subresource at COLOR_ATTACHMENT0: attachColorLayer attaches to
+// GL_FRAMEBUFFER, so each is bound there to be set up, then the two are bound
+// as read and draw. The caller restores the framebuffer bindings. It returns
+// false when either framebuffer is incomplete.
+func blitColorLayer(ctx *gl.Context, src *Texture, srcMip, srcLayer uint32,
+	dst *Texture, dstMip, dstLayer uint32, srcXY, dstXY [2]int32, width, height int32) bool {
+	readFBO := ctx.GenFramebuffers(1)
+	drawFBO := ctx.GenFramebuffers(1)
+	defer ctx.DeleteFramebuffers(readFBO)
+	defer ctx.DeleteFramebuffers(drawFBO)
+
+	ctx.BindFramebuffer(gl.FRAMEBUFFER, readFBO)
+	attachColorLayer(ctx, gl.COLOR_ATTACHMENT0, src, srcMip, srcLayer)
+	if ctx.CheckFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE {
+		return false
 	}
-	ctx.BindFramebuffer(gl.DRAW_FRAMEBUFFER, c.resolveTexture.fbo)
+	ctx.BindFramebuffer(gl.FRAMEBUFFER, drawFBO)
+	attachColorLayer(ctx, gl.COLOR_ATTACHMENT0, dst, dstMip, dstLayer)
+	if ctx.CheckFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE {
+		return false
+	}
+	ctx.BindFramebuffer(gl.READ_FRAMEBUFFER, readFBO)
+	ctx.BindFramebuffer(gl.DRAW_FRAMEBUFFER, drawFBO)
+	ctx.BlitFramebuffer(
+		srcXY[0], srcXY[1], srcXY[0]+width, srcXY[1]+height,
+		dstXY[0], dstXY[1], dstXY[0]+width, dstXY[1]+height,
+		gl.COLOR_BUFFER_BIT, gl.NEAREST,
+	)
 	return true
 }
 
@@ -1435,6 +1500,12 @@ type SetPipelineStateCommand struct {
 	depthStencil *hal.DepthStencilState
 	colorTargets []ColorTargetDesc // per-target blend/write-mask for MRT
 	stencilRef   uint32
+	multisample  gputypes.MultisampleState
+	unclipped    bool    // Primitive.UnclippedDepth
+	indexedBlend bool    // the context has the per-draw-buffer blend calls
+	biasClamp    bool    // the context has glPolygonOffsetClamp
+	biasUnit     float32 // glPolygonOffset units per WebGPU depth bias unit; 0 reads as 1
+	caps         pipelineStateCaps
 }
 
 func (c *SetPipelineStateCommand) Execute(ctx *gl.Context) {
@@ -1462,6 +1533,9 @@ func (c *SetPipelineStateCommand) Execute(ctx *gl.Context) {
 		ctx.FrontFace(gl.CCW)
 	}
 
+	c.applyPrimitiveState(ctx)
+	c.applyMultisampleState(ctx)
+
 	// Depth and stencil
 	c.applyDepthStencilState(ctx)
 
@@ -1473,6 +1547,115 @@ func (c *SetPipelineStateCommand) Execute(ctx *gl.Context) {
 	c.applyColorTargets(ctx)
 }
 
+// applyPrimitiveState sets primitive restart and depth clamping. Every one
+// of these, and the multisample and depth bias state below, was recorded in
+// the pipeline and never applied.
+func (c *SetPipelineStateCommand) applyPrimitiveState(ctx *gl.Context) {
+	// WebGPU restarts a strip at the index of all ones, and only a strip.
+	// GL_PRIMITIVE_RESTART_FIXED_INDEX is that rule (GL 4.3, ES 3.0). Desktop
+	// GL without it has GL_PRIMITIVE_RESTART (GL 3.1, which every context the
+	// adapter accepts has), whose index the indexed draws set for their
+	// index format (setRestartIndex).
+	restart := uint32(gl.PRIMITIVE_RESTART_FIXED_INDEX)
+	if !c.caps.fixedIndexRestart {
+		restart = gl.PRIMITIVE_RESTART
+	}
+	if isStripTopology(c.topology) {
+		ctx.Enable(restart)
+	} else {
+		ctx.Disable(restart)
+	}
+	// unclippedDepth needs FeatureDepthClipControl, which the adapter offers
+	// with GL_ARB_depth_clamp or GL_EXT_depth_clamp. GL_DEPTH_CLAMP is not an
+	// ES enum without the extension.
+	switch {
+	case !c.caps.depthClamp:
+	case c.unclipped:
+		ctx.Enable(gl.DEPTH_CLAMP)
+	default:
+		ctx.Disable(gl.DEPTH_CLAMP)
+	}
+}
+
+// isStripTopology reports whether topology is a strip, which WebGPU
+// restarts at the index of all ones.
+func isStripTopology(topology gputypes.PrimitiveTopology) bool {
+	return topology == gputypes.PrimitiveTopologyLineStrip || topology == gputypes.PrimitiveTopologyTriangleStrip
+}
+
+// setRestartIndex sets GL_PRIMITIVE_RESTART's index to all ones of the
+// index format, for an indexed strip draw on a context without
+// GL_PRIMITIVE_RESTART_FIXED_INDEX.
+func setRestartIndex(ctx *gl.Context, format gputypes.IndexFormat) {
+	if format == gputypes.IndexFormatUint32 {
+		ctx.PrimitiveRestartIndex(0xFFFFFFFF)
+	} else {
+		ctx.PrimitiveRestartIndex(0xFFFF)
+	}
+}
+
+// applyMultisampleState sets the sample mask and alpha-to-coverage.
+func (c *SetPipelineStateCommand) applyMultisampleState(ctx *gl.Context) {
+	if c.multisample.AlphaToCoverageEnabled {
+		ctx.Enable(gl.SAMPLE_ALPHA_TO_COVERAGE)
+	} else {
+		ctx.Disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
+	}
+	if !c.caps.sampleMask || !ctx.SupportsSampleMask() {
+		return
+	}
+	// A mask of 0 is the unset default, all samples, as the Vulkan backend
+	// reads it.
+	mask := uint32(c.multisample.Mask)
+	if c.multisample.Count > 1 && mask != 0 && mask != ^uint32(0) {
+		ctx.Enable(gl.SAMPLE_MASK)
+		ctx.SampleMaski(0, mask)
+	} else {
+		ctx.Disable(gl.SAMPLE_MASK)
+	}
+}
+
+// colorTargetsUniform reports whether every target has the same blend state
+// and write mask, so the global calls describe them all.
+func (c *SetPipelineStateCommand) colorTargetsUniform() bool {
+	first := c.colorTargets[0]
+	for _, ct := range c.colorTargets[1:] {
+		if ct.WriteMask != first.WriteMask || (ct.Blend == nil) != (first.Blend == nil) {
+			return false
+		}
+		if ct.Blend != nil && *ct.Blend != *first.Blend {
+			return false
+		}
+	}
+	return true
+}
+
+// applyIndexedColorTarget sets the blend state and write mask of one draw
+// buffer (GL 4.0, ES 3.2).
+func applyIndexedColorTarget(ctx *gl.Context, index uint32, ct ColorTargetDesc) {
+	ctx.ColorMaski(index,
+		ct.WriteMask&gputypes.ColorWriteMaskRed != 0,
+		ct.WriteMask&gputypes.ColorWriteMaskGreen != 0,
+		ct.WriteMask&gputypes.ColorWriteMaskBlue != 0,
+		ct.WriteMask&gputypes.ColorWriteMaskAlpha != 0,
+	)
+	if ct.Blend == nil {
+		ctx.Disablei(gl.BLEND, index)
+		return
+	}
+	ctx.Enablei(gl.BLEND, index)
+	ctx.BlendFuncSeparatei(index,
+		blendFactorToGL(ct.Blend.Color.SrcFactor),
+		blendFactorToGL(ct.Blend.Color.DstFactor),
+		blendFactorToGL(ct.Blend.Alpha.SrcFactor),
+		blendFactorToGL(ct.Blend.Alpha.DstFactor),
+	)
+	ctx.BlendEquationSeparatei(index,
+		blendOperationToGL(ct.Blend.Color.Operation),
+		blendOperationToGL(ct.Blend.Alpha.Operation),
+	)
+}
+
 // applyColorTargets sets blend and write-mask state per render target.
 // Matches Rust wgpu-hal GLES SetColorTarget command (queue.rs:1483-1559).
 func (c *SetPipelineStateCommand) applyColorTargets(ctx *gl.Context) {
@@ -1480,6 +1663,16 @@ func (c *SetPipelineStateCommand) applyColorTargets(ctx *gl.Context) {
 		// No color targets — disable blending, allow all color writes.
 		ctx.Disable(gl.BLEND)
 		ctx.ColorMask(true, true, true, true)
+		return
+	}
+
+	// Targets that differ get per-draw-buffer state. Core refuses such a
+	// pipeline on a device without DownlevelFlagsIndependentBlend, so the
+	// calls exist whenever the targets differ.
+	if !c.colorTargetsUniform() && c.indexedBlend && ctx.SupportsIndexedDrawBufferState() {
+		for i, ct := range c.colorTargets {
+			applyIndexedColorTarget(ctx, uint32(i), ct)
+		}
 		return
 	}
 
@@ -1514,7 +1707,28 @@ func (c *SetPipelineStateCommand) applyDepthStencilState(ctx *gl.Context) {
 	if c.depthStencil == nil {
 		ctx.Disable(gl.DEPTH_TEST)
 		ctx.Disable(gl.STENCIL_TEST)
+		ctx.Disable(gl.POLYGON_OFFSET_FILL)
 		return
+	}
+
+	// Depth bias: glPolygonOffset takes the slope scale as WebGPU does and
+	// the constant in units whose size is the driver's choice; biasUnit is
+	// the device's measurement of it. A clamp needs glPolygonOffsetClamp (GL 4.6
+	// or EXT_polygon_offset_clamp); core refuses a pipeline with one on a
+	// device without DownlevelFlagsDepthBiasClamp.
+	if c.depthStencil.DepthBias != 0 || c.depthStencil.DepthBiasSlopeScale != 0 {
+		ctx.Enable(gl.POLYGON_OFFSET_FILL)
+		units := float32(c.depthStencil.DepthBias)
+		if c.biasUnit != 0 {
+			units *= c.biasUnit
+		}
+		if c.depthStencil.DepthBiasClamp != 0 && c.biasClamp {
+			ctx.PolygonOffsetClamp(c.depthStencil.DepthBiasSlopeScale, units, c.depthStencil.DepthBiasClamp)
+		} else {
+			ctx.PolygonOffset(c.depthStencil.DepthBiasSlopeScale, units)
+		}
+	} else {
+		ctx.Disable(gl.POLYGON_OFFSET_FILL)
 	}
 
 	// Depth test
@@ -1867,6 +2081,14 @@ func (c *SetScissorCommand) Execute(ctx *gl.Context) {
 	ctx.Scissor(int32(c.x), int32(c.y), int32(c.width), int32(c.height))
 }
 
+// ResetScissorCommand turns the scissor test off at the start of a render
+// pass.
+type ResetScissorCommand struct{}
+
+func (c *ResetScissorCommand) Execute(ctx *gl.Context) {
+	ctx.Disable(gl.SCISSOR_TEST)
+}
+
 // SetBlendConstantCommand sets blend constant.
 type SetBlendConstantCommand struct {
 	r, g, b, a float32
@@ -1947,9 +2169,13 @@ type DrawIndexedCommand struct {
 	topology                  gputypes.PrimitiveTopology
 	fullInstancing            bool
 	firstInstanceLocation     int32
+	restartIndex              bool // set GL_PRIMITIVE_RESTART's index first (setRestartIndex)
 }
 
 func (c *DrawIndexedCommand) Execute(ctx *gl.Context) {
+	if c.restartIndex {
+		setRestartIndex(ctx, c.indexFormat)
+	}
 	indexType, indexSize := indexTypeAndSize(c.indexFormat)
 	offset := uintptr(c.indexOffset + uint64(c.firstIndex)*indexSize)
 	mode := primitiveTopologyToGL(c.topology)
@@ -2012,6 +2238,7 @@ type DrawIndexedIndirectCommand struct {
 	indexFormat           gputypes.IndexFormat
 	topology              gputypes.PrimitiveTopology
 	firstInstanceLocation int32
+	restartIndex          bool // set GL_PRIMITIVE_RESTART's index first (setRestartIndex)
 
 	// indexBuffer, indexOffset and indexBufferSize describe the bound index
 	// buffer when its SetIndexBuffer offset is nonzero; zero otherwise.
@@ -2031,6 +2258,9 @@ func (c *DrawIndexedIndirectCommand) Execute(ctx *gl.Context) {
 			// The driver keeps the copy alive until the draws that read it finish.
 			ctx.DeleteBuffers(shifted)
 		}()
+	}
+	if c.restartIndex {
+		setRestartIndex(ctx, c.indexFormat)
 	}
 	mode := primitiveTopologyToGL(c.topology)
 	indexType, _ := indexTypeAndSize(c.indexFormat)
@@ -2274,6 +2504,18 @@ func (c *CopyTextureToBufferCommand) Execute(ctx *gl.Context) {
 
 	// Restore the previous FBO binding.
 	ctx.BindFramebuffer(gl.FRAMEBUFFER, uint32(prevFBO))
+
+	// The texels also go into the GL buffer, which is what every later GPU
+	// use of the buffer reads (a buffer copy, an upload to a texture). The
+	// shadow is then dropped: it would hide what those later commands write
+	// from the next MapBuffer, which reads the GL buffer when there is none.
+	if c.dstBuffer.id != 0 && requiredSize > c.dstOffset {
+		ctx.BindBuffer(gl.COPY_WRITE_BUFFER, c.dstBuffer.id)
+		ctx.BufferSubData(gl.COPY_WRITE_BUFFER, int(c.dstOffset), int(requiredSize-c.dstOffset),
+			unsafe.Pointer(&c.dstBuffer.data[c.dstOffset]))
+		ctx.BindBuffer(gl.COPY_WRITE_BUFFER, 0)
+		c.dstBuffer.data = nil
+	}
 }
 
 // bindSourceFBO binds the source texture's FBO, created lazily, with the
@@ -2483,6 +2725,7 @@ type CopyTextureToTextureCommand struct {
 	copySize  [3]uint32 // width, height, depthOrArrayLayers
 	srcMip    uint32
 	dstMip    uint32
+	isES      bool // GL_FRAMEBUFFER_SRGB does not exist on ES
 }
 
 func (c *CopyTextureToTextureCommand) Execute(ctx *gl.Context) {
@@ -2495,24 +2738,50 @@ func (c *CopyTextureToTextureCommand) Execute(ctx *gl.Context) {
 	// Save current FBO binding.
 	var prevFBO int32
 	ctx.GetIntegerv(gl.FRAMEBUFFER_BINDING, &prevFBO)
+	defer func() { ctx.BindFramebuffer(gl.FRAMEBUFFER, uint32(prevFBO)) }()
 
-	// Create a temporary FBO for reading from the source texture.
-	readFBO := ctx.GenFramebuffers(1)
-	ctx.BindFramebuffer(gl.READ_FRAMEBUFFER, readFBO)
-	ctx.FramebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
-		c.srcTex.target, c.srcTex.id, int32(c.srcMip))
+	// A plain 2D copy: read the source level through a framebuffer and copy
+	// into the destination with glCopyTexSubImage2D.
+	if !hasLayers(c.srcTex.target) && !hasLayers(c.dstTex.target) {
+		readFBO := ctx.GenFramebuffers(1)
+		ctx.BindFramebuffer(gl.READ_FRAMEBUFFER, readFBO)
+		ctx.FramebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+			c.srcTex.target, c.srcTex.id, int32(c.srcMip))
+		ctx.BindTexture(c.dstTex.target, c.dstTex.id)
+		ctx.CopyTexSubImage2D(c.dstTex.target, int32(c.dstMip),
+			int32(c.dstOrigin[0]), int32(c.dstOrigin[1]),
+			int32(c.srcOrigin[0]), int32(c.srcOrigin[1]),
+			width, height)
+		ctx.BindTexture(c.dstTex.target, 0)
+		ctx.DeleteFramebuffers(readFBO)
+		return
+	}
 
-	// Bind destination texture and copy pixels from the read framebuffer.
-	ctx.BindTexture(c.dstTex.target, c.dstTex.id)
-	ctx.CopyTexSubImage2D(c.dstTex.target, int32(c.dstMip),
-		int32(c.dstOrigin[0]), int32(c.dstOrigin[1]),
-		int32(c.srcOrigin[0]), int32(c.srcOrigin[1]),
-		width, height)
-	ctx.BindTexture(c.dstTex.target, 0)
-
-	// Clean up temporary FBO.
-	ctx.DeleteFramebuffers(readFBO)
-	ctx.BindFramebuffer(gl.FRAMEBUFFER, uint32(prevFBO))
+	// Array layers, depth slices and cube faces: glFramebufferTexture2D and
+	// glCopyTexSubImage2D take neither a layered texture nor a layer, so the
+	// copy was dropped. Each layer is blitted between framebuffers that have
+	// it attached. The blit must copy texels as they are, so sRGB conversion
+	// is off while it runs, and the scissor does not clip it. ES has no
+	// GL_FRAMEBUFFER_SRGB to read or switch.
+	var srgb int32
+	if !c.isES {
+		ctx.GetIntegerv(gl.FRAMEBUFFER_SRGB, &srgb)
+	}
+	if srgb != 0 {
+		ctx.Disable(gl.FRAMEBUFFER_SRGB)
+		defer ctx.Enable(gl.FRAMEBUFFER_SRGB)
+	}
+	ctx.Disable(gl.SCISSOR_TEST)
+	for i := uint32(0); i < max(c.copySize[2], 1); i++ {
+		ok := blitColorLayer(ctx, c.srcTex, c.srcMip, c.srcOrigin[2]+i, c.dstTex, c.dstMip, c.dstOrigin[2]+i,
+			[2]int32{int32(c.srcOrigin[0]), int32(c.srcOrigin[1])},
+			[2]int32{int32(c.dstOrigin[0]), int32(c.dstOrigin[1])}, width, height)
+		if !ok {
+			hal.Logger().Error("gles: CopyTextureToTexture dropped: a layer could not be attached to a framebuffer",
+				"format", c.srcTex.format)
+			return
+		}
+	}
 }
 
 // ResolveQuerySetCommand reads query results via glGetQueryObjectui64v and

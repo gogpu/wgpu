@@ -433,9 +433,6 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 	if desc == nil {
 		return p, nil
 	}
-	if desc.Multisample.AlphaToCoverageEnabled {
-		return nil, fmt.Errorf("software backend does not multisample with alpha to coverage")
-	}
 	if sm, ok := desc.Vertex.Module.(*ShaderModule); ok && sm != nil {
 		vs, err := stageModule(sm, ir.StageVertex, desc.Vertex.EntryPoint, desc.Vertex.Constants)
 		if err != nil {

@@ -86,6 +86,10 @@ func (a *Adapter) open() (hal.OpenDevice, error) {
 
 	glslVer := GLSLVersionToNaga(a.caps.GLSLVersion, a.caps.IsES)
 
+	if seamlessCubeMapsNeedEnable(a.caps.IsES, a.caps.GLMajor, a.caps.GLMinor) {
+		glCtx.Enable(gl.TEXTURE_CUBE_MAP_SEAMLESS)
+	}
+
 	device := &Device{
 		ctx:                 a.ctx,
 		displayHandle:       a.displayHandle,
@@ -97,6 +101,10 @@ func (a *Adapter) open() (hal.OpenDevice, error) {
 		shaderBindingLayout: glslVer.SupportsExplicitLocations(),
 		fullInstancing:      a.caps.FullyFeaturedInstancing,
 		cubeArrays:          a.caps.DownlevelFlags.Contains(gputypes.DownlevelFlagsCubeArrayTextures),
+		independentBlend:    a.caps.DownlevelFlags.Contains(gputypes.DownlevelFlagsIndependentBlend),
+		depthBiasClamp:      a.caps.DownlevelFlags.Contains(gputypes.DownlevelFlagsDepthBiasClamp),
+		stateCaps:           queryPipelineStateCaps(a.caps.Extensions, a.caps.GLMajor, a.caps.GLMinor, a.caps.IsES),
+		depthBiasUnitScale:  measureDepthBiasUnitScale(glCtx, a.caps.IsES, a.caps.GLMajor, a.caps.GLMinor, a.renderer),
 		depthStencilTextureMode: glVersionAtLeast(a.caps.GLMajor, a.caps.GLMinor, a.caps.IsES,
 			[2]int{3, 1}, [2]int{4, 3}),
 		maxColorAttachments: a.caps.Limits.MaxColorAttachments,

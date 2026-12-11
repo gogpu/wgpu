@@ -51,6 +51,9 @@ type Pipeline struct {
 	// multisample is the samples coverage is tested at (SetMultisampleState).
 	multisample MultisampleState
 
+	// depthClamp is the range fragment depths are clamped to (SetDepthClamp).
+	depthClamp depthClamp
+
 	// Clipping configuration
 	clippingEnabled bool
 
@@ -136,6 +139,7 @@ func (p *Pipeline) reset(width, height int) {
 	p.useParallel = false
 	p.parallelConfig = ParallelConfig{}
 	p.colorOutput = nil
+	p.depthClamp = depthClamp{}
 
 	p.width = width
 	p.height = height
@@ -303,6 +307,22 @@ func (p *Pipeline) SetMultisampleState(state MultisampleState) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.multisample = state
+}
+
+// depthClamp is a range fragment depths are clamped to, when on.
+type depthClamp struct {
+	on     bool
+	lo, hi float32
+}
+
+// SetDepthClamp makes later draws clamp every fragment's depth to [lo, hi]
+// before the depth test. Triangles whose depth carries a depth bias need it:
+// the bias may move a depth out of the viewport's depth range. Reset turns
+// it off.
+func (p *Pipeline) SetDepthClamp(lo, hi float32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.depthClamp = depthClamp{on: true, lo: lo, hi: hi}
 }
 
 // writeColor stores the color of the fragment at (x, y) covering the samples
@@ -564,6 +584,7 @@ func (p *Pipeline) DrawTriangles(triangles []Triangle, color [4]float32) {
 	stencilBuffer := p.stencilBuffer
 	stencilFront, stencilBack := p.stencilState, p.stencilBack
 	multisample := p.multisample
+	clamp := p.depthClamp
 	var scissor *Rect
 	if p.scissorRect != nil {
 		scissor = &Rect{
@@ -594,6 +615,9 @@ func (p *Pipeline) DrawTriangles(triangles []Triangle, color [4]float32) {
 			// Scissor test
 			if !p.passesScissorTest(frag.X, frag.Y, scissor) {
 				return
+			}
+			if clamp.on {
+				frag.Depth = min(max(frag.Depth, clamp.lo), clamp.hi)
 			}
 
 			// Depth and stencil tests
@@ -629,6 +653,7 @@ func (p *Pipeline) DrawTrianglesInterpolated(triangles []Triangle) {
 	stencilBuffer := p.stencilBuffer
 	stencilFront, stencilBack := p.stencilState, p.stencilBack
 	multisample := p.multisample
+	clamp := p.depthClamp
 	var scissor *Rect
 	if p.scissorRect != nil {
 		scissor = &Rect{
@@ -659,6 +684,9 @@ func (p *Pipeline) DrawTrianglesInterpolated(triangles []Triangle) {
 			// Scissor test
 			if !p.passesScissorTest(frag.X, frag.Y, scissor) {
 				return
+			}
+			if clamp.on {
+				frag.Depth = min(max(frag.Depth, clamp.lo), clamp.hi)
 			}
 
 			// Depth and stencil tests
@@ -712,6 +740,7 @@ func (p *Pipeline) DrawTrianglesWithFragmentShader(triangles []Triangle, fragFun
 	stencilBuffer := p.stencilBuffer
 	stencilFront, stencilBack := p.stencilState, p.stencilBack
 	multisample := p.multisample
+	clamp := p.depthClamp
 	var scissor *Rect
 	if p.scissorRect != nil {
 		scissor = &Rect{
@@ -742,6 +771,9 @@ func (p *Pipeline) DrawTrianglesWithFragmentShader(triangles []Triangle, fragFun
 			// Scissor test
 			if !p.passesScissorTest(frag.X, frag.Y, scissor) {
 				return
+			}
+			if clamp.on {
+				frag.Depth = min(max(frag.Depth, clamp.lo), clamp.hi)
 			}
 
 			var srcColor [4]float32
@@ -807,6 +839,7 @@ func (p *Pipeline) DrawTrianglesWithMRTShader(triangles []Triangle, fragFunc MRT
 	stencilBuffer := p.stencilBuffer
 	stencilFront, stencilBack := p.stencilState, p.stencilBack
 	multisample := p.multisample
+	clamp := p.depthClamp
 	var scissor *Rect
 	if p.scissorRect != nil {
 		scissor = &Rect{
@@ -833,6 +866,9 @@ func (p *Pipeline) DrawTrianglesWithMRTShader(triangles []Triangle, fragFunc MRT
 
 			if !p.passesScissorTest(frag.X, frag.Y, scissor) {
 				return
+			}
+			if clamp.on {
+				frag.Depth = min(max(frag.Depth, clamp.lo), clamp.hi)
 			}
 
 			var colors [][4]float32
@@ -905,6 +941,7 @@ func (p *Pipeline) DrawTrianglesWithQuadShader(triangles []Triangle, quadFunc Qu
 	stencilBuffer := p.stencilBuffer
 	stencilFront, stencilBack := p.stencilState, p.stencilBack
 	multisample := p.multisample
+	clamp := p.depthClamp
 	var scissor *Rect
 	if p.scissorRect != nil {
 		scissor = &Rect{
@@ -938,6 +975,9 @@ func (p *Pipeline) DrawTrianglesWithQuadShader(triangles []Triangle, quadFunc Qu
 				frag.X < 0 || frag.X >= p.width || frag.Y < 0 || frag.Y >= p.height ||
 				!p.passesScissorTest(frag.X, frag.Y, scissor) {
 				continue
+			}
+			if clamp.on {
+				frag.Depth = min(max(frag.Depth, clamp.lo), clamp.hi)
 			}
 			if mayDiscard || test(frag) {
 				live |= 1 << lane
@@ -994,6 +1034,7 @@ func (p *Pipeline) DrawTrianglesParallel(triangles []Triangle, color [4]float32)
 	stencilBuffer := p.stencilBuffer
 	stencilFront, stencilBack := p.stencilState, p.stencilBack
 	multisample := p.multisample
+	clamp := p.depthClamp
 	var scissor *Rect
 	if p.scissorRect != nil {
 		scissor = &Rect{
@@ -1041,6 +1082,9 @@ func (p *Pipeline) DrawTrianglesParallel(triangles []Triangle, color [4]float32)
 				// Scissor test
 				if !p.passesScissorTest(frag.X, frag.Y, scissor) {
 					return
+				}
+				if clamp.on {
+					frag.Depth = min(max(frag.Depth, clamp.lo), clamp.hi)
 				}
 
 				// Depth and stencil tests

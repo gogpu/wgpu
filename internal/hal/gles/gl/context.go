@@ -122,7 +122,18 @@ type Context struct {
 	glBlendFuncSeparate     uintptr
 	glBlendEquation         uintptr
 	glBlendEquationSeparate uintptr
-	glBlendColor            uintptr
+	// Optional, checked before use: per-draw-buffer state (GL 4.0, ES 3.2),
+	// polygon offset and the sample mask (GL 3.2, ES 3.1).
+	glEnablei                uintptr
+	glDisablei               uintptr
+	glColorMaski             uintptr
+	glBlendFuncSeparatei     uintptr
+	glBlendEquationSeparatei uintptr
+	glPolygonOffset          uintptr
+	glPolygonOffsetClamp     uintptr
+	glSampleMaski            uintptr
+	glPrimitiveRestartIndex  uintptr
+	glBlendColor             uintptr
 
 	// Depth/Stencil
 	glDepthFunc           uintptr
@@ -325,6 +336,21 @@ func (c *Context) Load(getProcAddr ProcAddressFunc) error {
 	c.glBlendFuncSeparate = getProcAddr("glBlendFuncSeparate")
 	c.glBlendEquation = getProcAddr("glBlendEquation")
 	c.glBlendEquationSeparate = getProcAddr("glBlendEquationSeparate")
+	// The per-draw-buffer calls are core in GL 4.0 and ES 3.2 and come from
+	// ARB_draw_buffers_blend, EXT_draw_buffers_indexed or
+	// OES_draw_buffers_indexed before that, under suffixed names.
+	c.glEnablei = firstProcAddr(getProcAddr, "glEnablei", "glEnableiEXT", "glEnableiOES")
+	c.glDisablei = firstProcAddr(getProcAddr, "glDisablei", "glDisableiEXT", "glDisableiOES")
+	c.glColorMaski = firstProcAddr(getProcAddr, "glColorMaski", "glColorMaskiEXT", "glColorMaskiOES")
+	c.glBlendFuncSeparatei = firstProcAddr(getProcAddr, "glBlendFuncSeparatei",
+		"glBlendFuncSeparateiARB", "glBlendFuncSeparateiEXT", "glBlendFuncSeparateiOES")
+	c.glBlendEquationSeparatei = firstProcAddr(getProcAddr, "glBlendEquationSeparatei",
+		"glBlendEquationSeparateiARB", "glBlendEquationSeparateiEXT", "glBlendEquationSeparateiOES")
+	c.glPolygonOffset = getProcAddr("glPolygonOffset")
+	// Core in GL 4.6; EXT_polygon_offset_clamp before that and on ES.
+	c.glPolygonOffsetClamp = firstProcAddr(getProcAddr, "glPolygonOffsetClamp", "glPolygonOffsetClampEXT")
+	c.glSampleMaski = getProcAddr("glSampleMaski")
+	c.glPrimitiveRestartIndex = getProcAddr("glPrimitiveRestartIndex")
 	c.glBlendColor = getProcAddr("glBlendColor")
 
 	// Depth/Stencil
@@ -1233,6 +1259,112 @@ func (c *Context) BlendEquation(mode uint32) {
 // BlendEquationSeparate sets separate blend equations for RGB and alpha.
 func (c *Context) BlendEquationSeparate(modeRGB, modeAlpha uint32) {
 	syscall.SyscallN(c.glBlendEquationSeparate, uintptr(modeRGB), uintptr(modeAlpha))
+}
+
+// firstProcAddr returns the address of the first of names the context has.
+func firstProcAddr(getProcAddr ProcAddressFunc, names ...string) uintptr {
+	for _, name := range names {
+		if p := getProcAddr(name); p != 0 {
+			return p
+		}
+	}
+	return 0
+}
+
+// SupportsIndexedDrawBufferState reports whether blend state and the color
+// mask can be set per draw buffer (GL 4.0+, ES 3.2+).
+func (c *Context) SupportsIndexedDrawBufferState() bool {
+	return c.glEnablei != 0 && c.glDisablei != 0 && c.glColorMaski != 0 &&
+		c.glBlendFuncSeparatei != 0 && c.glBlendEquationSeparatei != 0
+}
+
+// Enablei enables a capability for one draw buffer. No-op if not supported.
+func (c *Context) Enablei(capability, index uint32) {
+	if c.glEnablei == 0 {
+		return
+	}
+	syscall.SyscallN(c.glEnablei, uintptr(capability), uintptr(index))
+}
+
+// Disablei disables a capability for one draw buffer. No-op if not supported.
+func (c *Context) Disablei(capability, index uint32) {
+	if c.glDisablei == 0 {
+		return
+	}
+	syscall.SyscallN(c.glDisablei, uintptr(capability), uintptr(index))
+}
+
+// ColorMaski sets the color write mask of one draw buffer. No-op if not
+// supported.
+func (c *Context) ColorMaski(index uint32, r, g, b, a bool) {
+	if c.glColorMaski == 0 {
+		return
+	}
+	bit := func(v bool) uintptr {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	syscall.SyscallN(c.glColorMaski, uintptr(index), bit(r), bit(g), bit(b), bit(a))
+}
+
+// BlendFuncSeparatei sets the blend factors of one draw buffer. No-op if not
+// supported.
+func (c *Context) BlendFuncSeparatei(index, srcRGB, dstRGB, srcAlpha, dstAlpha uint32) {
+	if c.glBlendFuncSeparatei == 0 {
+		return
+	}
+	syscall.SyscallN(c.glBlendFuncSeparatei, uintptr(index), uintptr(srcRGB), uintptr(dstRGB),
+		uintptr(srcAlpha), uintptr(dstAlpha))
+}
+
+// BlendEquationSeparatei sets the blend equations of one draw buffer. No-op if
+// not supported.
+func (c *Context) BlendEquationSeparatei(index, modeRGB, modeAlpha uint32) {
+	if c.glBlendEquationSeparatei == 0 {
+		return
+	}
+	syscall.SyscallN(c.glBlendEquationSeparatei, uintptr(index), uintptr(modeRGB), uintptr(modeAlpha))
+}
+
+// PolygonOffset sets the scale and units of the depth offset of filled
+// polygons. No-op if not supported.
+func (c *Context) PolygonOffset(factor, units float32) {
+	if c.glPolygonOffset == 0 {
+		return
+	}
+	syscall.SyscallN(c.glPolygonOffset, uintptr(*(*uint32)(unsafe.Pointer(&factor))), uintptr(*(*uint32)(unsafe.Pointer(&units))))
+}
+
+// PolygonOffsetClamp is PolygonOffset with a bound on the offset. No-op if
+// not supported.
+func (c *Context) PolygonOffsetClamp(factor, units, clamp float32) {
+	if c.glPolygonOffsetClamp == 0 {
+		return
+	}
+	syscall.SyscallN(c.glPolygonOffsetClamp, uintptr(*(*uint32)(unsafe.Pointer(&factor))),
+		uintptr(*(*uint32)(unsafe.Pointer(&units))), uintptr(*(*uint32)(unsafe.Pointer(&clamp))))
+}
+
+// SupportsSampleMask reports whether glSampleMaski exists (GL 3.2+, ES 3.1+).
+func (c *Context) SupportsSampleMask() bool { return c.glSampleMaski != 0 }
+
+// PrimitiveRestartIndex sets the index GL_PRIMITIVE_RESTART restarts at
+// (desktop GL 3.1). No-op if not supported.
+func (c *Context) PrimitiveRestartIndex(index uint32) {
+	if c.glPrimitiveRestartIndex == 0 {
+		return
+	}
+	syscall.SyscallN(c.glPrimitiveRestartIndex, uintptr(index))
+}
+
+// SampleMaski sets one word of the sample mask. No-op if not supported.
+func (c *Context) SampleMaski(maskNumber, mask uint32) {
+	if c.glSampleMaski == 0 {
+		return
+	}
+	syscall.SyscallN(c.glSampleMaski, uintptr(maskNumber), uintptr(mask))
 }
 
 // BlendColor sets the constant blend color.

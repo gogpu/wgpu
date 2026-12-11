@@ -517,6 +517,33 @@ func getGLInt(glCtx *gl.Context, pname uint32, fallback int32) int32 {
 
 // glVersionAtLeast returns true if the GL version is >= (reqMajor, reqMinor)
 // for ES or (reqFullMajor, reqFullMinor) for desktop GL.
+// pipelineStateCaps says which pipeline state enums the context accepts.
+// glEnable or glDisable of one it does not have raises GL_INVALID_ENUM, which
+// Submit logs after every command, so SetPipelineStateCommand touches only
+// these.
+type pipelineStateCaps struct {
+	// fixedIndexRestart: GL_PRIMITIVE_RESTART_FIXED_INDEX (ES 3.0, GL 4.3,
+	// GL_ARB_ES3_compatibility). Without it desktop GL restarts with
+	// GL_PRIMITIVE_RESTART and glPrimitiveRestartIndex (GL 3.1).
+	fixedIndexRestart bool
+	// depthClamp: GL_DEPTH_CLAMP (core since desktop GL 3.2,
+	// GL_EXT_depth_clamp on ES).
+	depthClamp bool
+	// sampleMask: GL_SAMPLE_MASK and glSampleMaski (GL 3.2, ES 3.1). An ES
+	// 3.0 driver may still return the glSampleMaski pointer.
+	sampleMask bool
+}
+
+// queryPipelineStateCaps returns the pipeline state enums of a context.
+func queryPipelineStateCaps(exts map[string]bool, glMajor, glMinor int, isES bool) pipelineStateCaps {
+	return pipelineStateCaps{
+		fixedIndexRestart: glVersionAtLeast(glMajor, glMinor, isES, [2]int{3, 0}, [2]int{4, 3}) ||
+			(!isES && hasExtension(exts, "GL_ARB_ES3_compatibility")),
+		depthClamp: !isES || hasExtension(exts, "GL_EXT_depth_clamp"),
+		sampleMask: glVersionAtLeast(glMajor, glMinor, isES, [2]int{3, 1}, [2]int{3, 2}),
+	}
+}
+
 func glVersionAtLeast(glMajor, glMinor int, isES bool, reqES, reqFull [2]int) bool {
 	if isES {
 		return glMajor > reqES[0] || (glMajor == reqES[0] && glMinor >= reqES[1])
@@ -723,10 +750,13 @@ func queryDownlevelFlags(glCtx *gl.Context, exts map[string]bool, glMajor, glMin
 		flags |= gputypes.DownlevelFlagsIndirectExecution
 	}
 
-	// GL 4.0+ / OES_draw_buffers_indexed / GL_EXT_draw_buffers_indexed
+	// GL 4.0+ / ES 3.2+ / OES_draw_buffers_indexed / EXT_draw_buffers_indexed,
+	// or desktop GL 3.0+ (glEnablei, glColorMaski) with ARB_draw_buffers_blend
+	// for the blend calls.
 	if glVersionAtLeast(glMajor, glMinor, isES, [2]int{3, 2}, [2]int{4, 0}) ||
 		hasExtension(exts, "OES_draw_buffers_indexed", "GL_OES_draw_buffers_indexed",
-			"EXT_draw_buffers_indexed", "GL_EXT_draw_buffers_indexed") {
+			"EXT_draw_buffers_indexed", "GL_EXT_draw_buffers_indexed") ||
+		(!isES && glMajor >= 3 && hasExtension(exts, "ARB_draw_buffers_blend", "GL_ARB_draw_buffers_blend")) {
 		flags |= gputypes.DownlevelFlagsIndependentBlend
 	}
 
@@ -759,9 +789,12 @@ func queryDownlevelFlags(glCtx *gl.Context, exts map[string]bool, glMajor, glMin
 		// own format. Rust wgpu-hal offers VIEW_FORMATS on Vulkan only.
 	}
 
-	// GL 4.3+ / ARB_polygon_offset_clamp
-	if glVersionAtLeast(glMajor, glMinor, isES, [2]int{0, 0}, [2]int{4, 3}) ||
-		hasExtension(exts, "ARB_polygon_offset_clamp", "GL_ARB_polygon_offset_clamp") {
+	// glPolygonOffsetClamp: GL 4.6 / ARB_polygon_offset_clamp, or
+	// EXT_polygon_offset_clamp, which ES has too. It is not in GL 4.3, which
+	// this flag was offered from without the call ever being made.
+	if (!isES && glVersionAtLeast(glMajor, glMinor, isES, [2]int{0, 0}, [2]int{4, 6})) ||
+		hasExtension(exts, "ARB_polygon_offset_clamp", "GL_ARB_polygon_offset_clamp",
+			"EXT_polygon_offset_clamp", "GL_EXT_polygon_offset_clamp") {
 		flags |= gputypes.DownlevelFlagsDepthBiasClamp
 	}
 
