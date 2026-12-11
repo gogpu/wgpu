@@ -550,6 +550,11 @@ const (
 	// CreateTextureViewErrorInvalidAspect indicates an aspect the texture's
 	// format does not have (Rust InvalidAspect).
 	CreateTextureViewErrorInvalidAspect
+
+	// CreateTextureViewErrorInvalidMultisampledDimension indicates a view of
+	// a multisampled texture that is not 2D (Rust
+	// InvalidMultisampledTextureViewDimension).
+	CreateTextureViewErrorInvalidMultisampledDimension
 )
 
 // CreateTextureViewError represents an error during texture view creation.
@@ -592,6 +597,8 @@ func (e *CreateTextureViewError) Error() string {
 		return fmt.Sprintf("texture view: a %v view needs a square texture, not %dx%d", e.ViewDimension, e.Width, e.Height)
 	case CreateTextureViewErrorInvalidAspect:
 		return fmt.Sprintf("texture view: format %v has no %v aspect", e.TextureFormat, e.Aspect)
+	case CreateTextureViewErrorInvalidMultisampledDimension:
+		return fmt.Sprintf("texture view: a multisampled texture has 2D views only, not %v", e.ViewDimension)
 	default:
 		return "texture view: unknown error"
 	}

@@ -175,8 +175,9 @@ func shapeTexture(dim gputypes.TextureDimension, w, h, layers uint32) wgpu.Textu
 	}
 }
 
-// invalidViewShapes are views whose dimension the texture cannot have, or
-// cube views of a texture that is not square. WebGPU createView requires
+// invalidViewShapes are views whose dimension the texture cannot have
+// (including any but 2D of a multisampled texture), or cube views of a
+// texture that is not square. WebGPU createView requires
 // the match; Rust wgpu-core rejects them with InvalidTextureViewDimension
 // and InvalidCubeTextureViewSize, and Vulkan's layer with
 // VUID-VkImageViewCreateInfo-image-06728 when they reach the driver.
@@ -195,6 +196,17 @@ var invalidViewShapes = []viewShape{
 		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCube}},
 	{"cube array view of an 8x4 texture", shapeTexture(gputypes.TextureDimension2D, 8, 4, 12),
 		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCubeArray}},
+	{"2D-array view of a multisampled texture", multisampledShape(),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2DArray}},
+}
+
+// multisampledShape is a 4-sample 8x8 render target: WebGPU createView
+// allows only 2D views of it.
+func multisampledShape() wgpu.TextureDescriptor {
+	d := shapeTexture(gputypes.TextureDimension2D, 8, 8, 1)
+	d.SampleCount = 4
+	d.Usage = gputypes.TextureUsageRenderAttachment
+	return d
 }
 
 // validViewShapes are the legal view dimensions of each texture dimension,
@@ -217,6 +229,10 @@ var validViewShapes = []viewShape{
 	{"3D view of a 3D texture", shapeTexture(gputypes.TextureDimension3D, 8, 4, 4),
 		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension3D}},
 	{"default view of a 3D texture", shapeTexture(gputypes.TextureDimension3D, 8, 4, 4),
+		wgpu.TextureViewDescriptor{}},
+	{"2D view of a multisampled texture", multisampledShape(),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2D}},
+	{"default view of a multisampled texture", multisampledShape(),
 		wgpu.TextureViewDescriptor{}},
 }
 
@@ -254,8 +270,11 @@ func TestTextureViewDimensionRules(t *testing.T) {
 				if !errors.As(err, &cve) {
 					t.Fatalf("error = %v, want a *core.CreateTextureViewError", err)
 				}
-				if cve.Kind != core.CreateTextureViewErrorInvalidDimension && cve.Kind != core.CreateTextureViewErrorInvalidCubeSize {
-					t.Errorf("kind = %v (%v), want InvalidDimension or InvalidCubeSize", cve.Kind, err)
+				switch cve.Kind {
+				case core.CreateTextureViewErrorInvalidDimension, core.CreateTextureViewErrorInvalidCubeSize,
+					core.CreateTextureViewErrorInvalidMultisampledDimension:
+				default:
+					t.Errorf("kind = %v (%v), want a dimension or cube size kind", cve.Kind, err)
 				}
 			})
 		}

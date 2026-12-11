@@ -416,9 +416,10 @@ func resolveViewDimension(texture *resource.Texture, requested gputypes.TextureV
 
 // validateTextureViewRange checks the resolved view against the texture it
 // views, as WebGPU createView does: the mip levels and array layers must
-// exist, the view dimension must suit the texture's dimension, the layer
-// count must suit the view dimension, a cube view needs a square texture,
-// and the aspect must be one the format has. Without it the view reaches the
+// exist, the view dimension must suit the texture's dimension (and be 2D for
+// a multisampled texture), the layer count must suit the view dimension, a
+// cube view needs a square texture, and the aspect must be one the format
+// has. Without it the view reaches the
 // driver, which Vulkan rejects (VUID-VkImageViewCreateInfo-image-06728,
 // -subresourceRange-01478 and others). A texture core does not know (a bare
 // wrapper) cannot be checked.
@@ -445,6 +446,11 @@ func checkTextureViewShape(ct *core.Texture, v *hal.TextureViewDescriptor) *core
 	dim, size := ct.Dimension(), ct.Size()
 	if err := checkTextureViewDimension(v, dim, size); err != nil {
 		return err
+	}
+	// A multisampled texture has 2D views only.
+	if ct.SampleCount() > 1 && v.Dimension != gputypes.TextureViewDimension2D {
+		return &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidMultisampledDimension,
+			ViewDimension: v.Dimension}
 	}
 	layers := uint32(1)
 	if dim == gputypes.TextureDimension2D {
