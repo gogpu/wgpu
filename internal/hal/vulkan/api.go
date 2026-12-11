@@ -267,11 +267,16 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 			}
 		}
 
+		driverProps, haveDriver := i.driverProperties(device, adapter.ext)
+		driverName, driverInfo := driverStrings(&driverProps, haveDriver, props.ApiVersion)
+
 		hal.Logger().Info("vulkan: adapter found",
 			"name", deviceName,
 			"type", deviceType,
 			"vendor", vendorIDToName(props.VendorID),
 			"apiVersion", fmt.Sprintf("%d.%d.%d", vkVersionMajor(props.ApiVersion), vkVersionMinor(props.ApiVersion), vkVersionPatch(props.ApiVersion)),
+			"driver", driverName,
+			"driverInfo", driverInfo,
 		)
 
 		adapters = append(adapters, hal.ExposedAdapter{
@@ -282,12 +287,9 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 				VendorID:   props.VendorID,
 				DeviceID:   props.DeviceID,
 				DeviceType: deviceType,
-				Driver:     "Vulkan",
-				DriverInfo: fmt.Sprintf("Vulkan %d.%d.%d",
-					vkVersionMajor(props.ApiVersion),
-					vkVersionMinor(props.ApiVersion),
-					vkVersionPatch(props.ApiVersion)),
-				Backend: gputypes.BackendVulkan,
+				Driver:     driverName,
+				DriverInfo: driverInfo,
+				Backend:    gputypes.BackendVulkan,
 			},
 			Identity: i.adapterIdentity(device, adapter.ext),
 			Features: featuresFromPhysicalDevice(&features) | adapter.extendedWebGPUFeatures(queueFamily),
