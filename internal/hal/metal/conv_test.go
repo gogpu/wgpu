@@ -704,6 +704,29 @@ func TestIndexFormatToMTL(t *testing.T) {
 	}
 }
 
+// TestMTLVertexFormatValues pins constants to the values in Apple's
+// MTLVertexFormat enum: the symbolic checks of TestVertexFormatToMTL cannot
+// see a wrong value. UInt1010102Normalized was 40, which is Metal's signed
+// Int1010102Normalized.
+func TestMTLVertexFormatValues(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		got  MTLVertexFormat
+		want NSUInteger
+	}{
+		{"UChar4Normalized", MTLVertexFormatUChar4Normalized, 9},
+		{"Half2", MTLVertexFormatHalf2, 25},
+		{"Float4", MTLVertexFormatFloat4, 31},
+		{"UInt4", MTLVertexFormatUInt4, 39},
+		{"Int1010102Normalized", MTLVertexFormatInt1010102Normalized, 40},
+		{"UInt1010102Normalized", MTLVertexFormatUInt1010102Normalized, 41},
+	} {
+		if NSUInteger(tt.got) != tt.want {
+			t.Errorf("MTLVertexFormat%s = %d, want %d", tt.name, tt.got, tt.want)
+		}
+	}
+}
+
 // TestVertexFormatToMTL tests vertex format conversions.
 func TestVertexFormatToMTL(t *testing.T) {
 	tests := []struct {

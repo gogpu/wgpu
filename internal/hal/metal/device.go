@@ -679,6 +679,11 @@ type librarySpec struct {
 	// sampleMask is the pipeline's sample mask for a fragment stage that has
 	// to apply it itself (fixedSampleMask), or nil.
 	sampleMask *uint32
+	// pointSize makes a vertex stage write [[point_size]] 1. Metal leaves
+	// the size of a point undefined without it and draws none; WebGPU points
+	// are always one pixel (Rust wgpu-hal sets allow_and_force_point_size
+	// for point-list pipelines).
+	pointSize bool
 }
 
 // compileLibrary writes MSL for one pipeline stage, the entry point of spec,
@@ -721,6 +726,7 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	// newLibraryWithSource compiles at the same version.
 	options.LangVersion = d.adapter.compileOptions.mslVersion
 	options.FixedSampleMask = spec.sampleMask
+	options.AllowAndForcePointSize = spec.pointSize
 
 	mslSource, info, err := msl.Compile(stage.IR, options)
 	if err != nil {
@@ -831,7 +837,8 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		return nil, fmt.Errorf("metal: invalid vertex shader module")
 	}
 	vertexLib, err := d.compileLibrary(vertexModule, pipeLayout,
-		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants})
+		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants,
+			pointSize: desc.Primitive.Topology == gputypes.PrimitiveTopologyPointList})
 	if err != nil {
 		return nil, err
 	}
