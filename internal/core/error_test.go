@@ -412,6 +412,34 @@ func TestCreateTextureViewError(t *testing.T) {
 	if got := (&CreateTextureViewError{Kind: CreateTextureViewErrorKind(99)}).Error(); !strings.Contains(got, "unknown error") {
 		t.Fatalf("unknown Error() = %q", got)
 	}
+	shapes := []struct {
+		err  *CreateTextureViewError
+		want string
+	}{
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidMipLevelRange, Base: 5, Count: 1, Available: 1},
+			"mip levels 5..6 are outside the texture's 1"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidArrayLayerRange, Base: ^uint32(0), Count: 2, Available: 6},
+			"array layers 4294967295..4294967297 are outside the texture's 6"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidDimension,
+			ViewDimension: gputypes.TextureViewDimension2D, TextureDimension: gputypes.TextureDimension3D},
+			"view cannot view a"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidLayerCount, ViewDimension: gputypes.TextureViewDimension2D, Count: 2},
+			"covers one array layer, not 2"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidLayerCount, ViewDimension: gputypes.TextureViewDimensionCube, Count: 2},
+			"cube view covers 6 array layers, not 2"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidLayerCount, ViewDimension: gputypes.TextureViewDimensionCubeArray, Count: 3},
+			"multiple of 6 array layers, not 3"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidCubeSize, ViewDimension: gputypes.TextureViewDimensionCube, Width: 8, Height: 4},
+			"needs a square texture, not 8x4"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidAspect,
+			TextureFormat: gputypes.TextureFormatRGBA8Unorm, Aspect: gputypes.TextureAspectStencilOnly},
+			"aspect"},
+	}
+	for _, s := range shapes {
+		if got := s.err.Error(); !strings.Contains(got, s.want) {
+			t.Errorf("kind %d: Error() = %q, want substring %q", s.err.Kind, got, s.want)
+		}
+	}
 }
 
 func TestCreateTextureError_Unwrap(t *testing.T) {

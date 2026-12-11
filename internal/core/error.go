@@ -519,6 +519,37 @@ const (
 	// neither the texture format nor one of its view formats (Rust
 	// CreateTextureViewError::FormatReinterpretation).
 	CreateTextureViewErrorFormatReinterpretation CreateTextureViewErrorKind = iota
+
+	// CreateTextureViewErrorInvalidMipLevelRange indicates mip levels Base to
+	// Base+Count that the texture's Available levels do not hold (Rust
+	// TooManyMipLevels).
+	CreateTextureViewErrorInvalidMipLevelRange
+
+	// CreateTextureViewErrorInvalidArrayLayerRange indicates array layers Base
+	// to Base+Count that the texture's Available layers do not hold (Rust
+	// TooManyArrayLayers).
+	CreateTextureViewErrorInvalidArrayLayerRange
+
+	// CreateTextureViewErrorInvalidDimension indicates a view dimension the
+	// texture's dimension cannot have: 1D views of 1D textures, 2D, 2D-array,
+	// cube and cube-array views of 2D textures, 3D views of 3D textures (Rust
+	// InvalidTextureViewDimension).
+	CreateTextureViewErrorInvalidDimension
+
+	// CreateTextureViewErrorInvalidLayerCount indicates an array layer count
+	// the view dimension cannot have: 1 for 1D, 2D and 3D, 6 for cube, a
+	// multiple of 6 for cube-array (Rust InvalidArrayLayerCount,
+	// InvalidCubemapTextureDepth, InvalidCubemapArrayTextureDepth).
+	CreateTextureViewErrorInvalidLayerCount
+
+	// CreateTextureViewErrorInvalidCubeSize indicates a cube or cube-array
+	// view of a texture whose width and height differ (Rust
+	// InvalidCubeTextureViewSize).
+	CreateTextureViewErrorInvalidCubeSize
+
+	// CreateTextureViewErrorInvalidAspect indicates an aspect the texture's
+	// format does not have (Rust InvalidAspect).
+	CreateTextureViewErrorInvalidAspect
 )
 
 // CreateTextureViewError represents an error during texture view creation.
@@ -527,6 +558,18 @@ type CreateTextureViewError struct {
 	// TextureFormat is the texture's format and ViewFormat the requested one.
 	TextureFormat gputypes.TextureFormat
 	ViewFormat    gputypes.TextureFormat
+	// Base and Count are the requested mip level or array layer range, and
+	// Available what the texture has; Count alone is the layer count of
+	// CreateTextureViewErrorInvalidLayerCount.
+	Base, Count, Available uint32
+	// ViewDimension is the view's dimension and TextureDimension the
+	// texture's.
+	ViewDimension    gputypes.TextureViewDimension
+	TextureDimension gputypes.TextureDimension
+	// Width and Height are the texture's size (CreateTextureViewErrorInvalidCubeSize).
+	Width, Height uint32
+	// Aspect is the requested aspect (CreateTextureViewErrorInvalidAspect).
+	Aspect gputypes.TextureAspect
 }
 
 // Error implements the error interface.
@@ -535,8 +578,34 @@ func (e *CreateTextureViewError) Error() string {
 	case CreateTextureViewErrorFormatReinterpretation:
 		return fmt.Sprintf("texture view: format %v is not the texture format %v and was not listed in the texture's view formats",
 			e.ViewFormat, e.TextureFormat)
+	case CreateTextureViewErrorInvalidMipLevelRange:
+		return fmt.Sprintf("texture view: mip levels %d..%d are outside the texture's %d",
+			e.Base, uint64(e.Base)+uint64(e.Count), e.Available)
+	case CreateTextureViewErrorInvalidArrayLayerRange:
+		return fmt.Sprintf("texture view: array layers %d..%d are outside the texture's %d",
+			e.Base, uint64(e.Base)+uint64(e.Count), e.Available)
+	case CreateTextureViewErrorInvalidDimension:
+		return fmt.Sprintf("texture view: a %v view cannot view a %v texture", e.ViewDimension, e.TextureDimension)
+	case CreateTextureViewErrorInvalidLayerCount:
+		return e.layerCountText()
+	case CreateTextureViewErrorInvalidCubeSize:
+		return fmt.Sprintf("texture view: a %v view needs a square texture, not %dx%d", e.ViewDimension, e.Width, e.Height)
+	case CreateTextureViewErrorInvalidAspect:
+		return fmt.Sprintf("texture view: format %v has no %v aspect", e.TextureFormat, e.Aspect)
 	default:
 		return "texture view: unknown error"
+	}
+}
+
+// layerCountText describes CreateTextureViewErrorInvalidLayerCount.
+func (e *CreateTextureViewError) layerCountText() string {
+	switch e.ViewDimension {
+	case gputypes.TextureViewDimensionCube:
+		return fmt.Sprintf("texture view: a cube view covers 6 array layers, not %d", e.Count)
+	case gputypes.TextureViewDimensionCubeArray:
+		return fmt.Sprintf("texture view: a cube array view covers a multiple of 6 array layers, not %d", e.Count)
+	default:
+		return fmt.Sprintf("texture view: a %v view covers one array layer, not %d", e.ViewDimension, e.Count)
 	}
 }
 

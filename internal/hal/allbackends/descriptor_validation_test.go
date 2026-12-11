@@ -6,10 +6,12 @@
 package allbackends_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu"
+	"github.com/gogpu/wgpu/internal/core"
 )
 
 // WebGPU makes each of these a validation error. Core let them through to
@@ -140,6 +142,12 @@ func TestInvalidDescriptorsAreRejected(t *testing.T) {
 				return layeredView(wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCubeArray, ArrayLayerCount: 3})
 			}},
 		}
+		for _, c := range invalidViewShapes {
+			cases = append(cases, struct {
+				name string
+				run  func() error
+			}{c.name, func() error { return viewOf(t, device, c.texture, c.view) }})
+		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				err := c.run()
@@ -148,6 +156,111 @@ func TestInvalidDescriptorsAreRejected(t *testing.T) {
 				}
 				if err.Error() == "" {
 					t.Error("rejected with an empty message")
+				}
+			})
+		}
+	})
+}
+
+// viewShape is a texture descriptor and a view of it.
+type viewShape struct {
+	name    string
+	texture wgpu.TextureDescriptor
+	view    wgpu.TextureViewDescriptor
+}
+
+// shapeTexture is an 8x8 RGBA8 texture of the given dimension and depth or
+// array layers.
+func shapeTexture(dim gputypes.TextureDimension, w, h, layers uint32) wgpu.TextureDescriptor {
+	return wgpu.TextureDescriptor{
+		Size:          wgpu.Extent3D{Width: w, Height: h, DepthOrArrayLayers: layers},
+		MipLevelCount: 1, SampleCount: 1,
+		Dimension: dim, Format: gputypes.TextureFormatRGBA8Unorm,
+		Usage: gputypes.TextureUsageCopyDst | gputypes.TextureUsageTextureBinding,
+	}
+}
+
+// invalidViewShapes are views whose dimension the texture cannot have, or
+// cube views of a texture that is not square. WebGPU createView requires
+// the match; Rust wgpu-core rejects them with InvalidTextureViewDimension
+// and InvalidCubeTextureViewSize, and Vulkan's layer with
+// VUID-VkImageViewCreateInfo-image-06728 when they reach the driver.
+var invalidViewShapes = []viewShape{
+	{"2D view of a 3D texture", shapeTexture(gputypes.TextureDimension3D, 8, 8, 4),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2D}},
+	{"2D-array view of a 3D texture", shapeTexture(gputypes.TextureDimension3D, 8, 8, 4),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2DArray}},
+	{"3D view of a 2D texture", shapeTexture(gputypes.TextureDimension2D, 8, 8, 1),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension3D}},
+	{"1D view of a 2D texture", shapeTexture(gputypes.TextureDimension2D, 8, 1, 1),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension1D}},
+	{"2D view of a 1D texture", shapeTexture(gputypes.TextureDimension1D, 8, 1, 1),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2D}},
+	{"cube view of an 8x4 texture", shapeTexture(gputypes.TextureDimension2D, 8, 4, 6),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCube}},
+	{"cube array view of an 8x4 texture", shapeTexture(gputypes.TextureDimension2D, 8, 4, 12),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCubeArray}},
+}
+
+// validViewShapes are the legal view dimensions of each texture dimension,
+// with the dimension left to its default where WebGPU derives one.
+var validViewShapes = []viewShape{
+	{"1D view of a 1D texture", shapeTexture(gputypes.TextureDimension1D, 8, 1, 1),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension1D}},
+	{"default view of a 1D texture", shapeTexture(gputypes.TextureDimension1D, 8, 1, 1),
+		wgpu.TextureViewDescriptor{}},
+	{"2D view of a 2D texture", shapeTexture(gputypes.TextureDimension2D, 8, 4, 1),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2D}},
+	{"2D view of layer 3 of 6", shapeTexture(gputypes.TextureDimension2D, 8, 4, 6),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2D, BaseArrayLayer: 3, ArrayLayerCount: 1}},
+	{"2D-array view of one layer", shapeTexture(gputypes.TextureDimension2D, 8, 4, 1),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension2DArray}},
+	{"default view of 6 layers", shapeTexture(gputypes.TextureDimension2D, 8, 4, 6),
+		wgpu.TextureViewDescriptor{}},
+	{"cube view of a square texture", shapeTexture(gputypes.TextureDimension2D, 8, 8, 6),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimensionCube}},
+	{"3D view of a 3D texture", shapeTexture(gputypes.TextureDimension3D, 8, 4, 4),
+		wgpu.TextureViewDescriptor{Dimension: gputypes.TextureViewDimension3D}},
+	{"default view of a 3D texture", shapeTexture(gputypes.TextureDimension3D, 8, 4, 4),
+		wgpu.TextureViewDescriptor{}},
+}
+
+// viewOf creates a texture from td and a view of it from vd, and returns
+// the view's error.
+func viewOf(t *testing.T, device *wgpu.Device, td wgpu.TextureDescriptor, vd wgpu.TextureViewDescriptor) error {
+	t.Helper()
+	tex, err := device.CreateTexture(&td)
+	if err != nil {
+		t.Fatalf("CreateTexture: %v", err)
+	}
+	defer tex.Release()
+	v, err := device.CreateTextureView(tex, &vd)
+	if err == nil {
+		v.Release()
+	}
+	return err
+}
+
+// The view dimension rules reject only what WebGPU rejects, with the typed
+// error.
+func TestTextureViewDimensionRules(t *testing.T) {
+	forEachDynamicOffsetDevice(t, 0, func(t *testing.T, _ overrideBackend, device *wgpu.Device) {
+		for _, c := range validViewShapes {
+			t.Run("accepts "+c.name, func(t *testing.T) {
+				if err := viewOf(t, device, c.texture, c.view); err != nil {
+					t.Fatalf("rejected: %v", err)
+				}
+			})
+		}
+		for _, c := range invalidViewShapes {
+			t.Run("rejects "+c.name, func(t *testing.T) {
+				err := viewOf(t, device, c.texture, c.view)
+				var cve *core.CreateTextureViewError
+				if !errors.As(err, &cve) {
+					t.Fatalf("error = %v, want a *core.CreateTextureViewError", err)
+				}
+				if cve.Kind != core.CreateTextureViewErrorInvalidDimension && cve.Kind != core.CreateTextureViewErrorInvalidCubeSize {
+					t.Errorf("kind = %v (%v), want InvalidDimension or InvalidCubeSize", cve.Kind, err)
 				}
 			})
 		}
