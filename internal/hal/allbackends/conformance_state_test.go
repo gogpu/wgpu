@@ -262,13 +262,17 @@ func TestConformanceScissorResetBetweenPasses(t *testing.T) {
 // "Depth written to the depth attachment should always be in the range of
 // the viewport depth"). Vulkan without depthClampEnable wrote 0.9 and 0.1.
 //
-// GL writes them too, as its spec says: the depth range clamps only under
-// GL_DEPTH_CLAMP, which also turns depth clipping off, and core GL has no
-// way to keep one without the other. The GL backend is skipped.
+// GL and Metal write them too. GL clamps to the depth range only under
+// GL_DEPTH_CLAMP, and Metal only under MTLDepthClipModeClamp; both also turn
+// depth clipping off, and neither can keep one without the other. Those
+// backends are skipped.
 func TestConformanceDepthBiasViewportRange(t *testing.T) {
 	forEachDynamicOffsetDevice(t, 0, func(t *testing.T, b overrideBackend, device *wgpu.Device) {
-		if b.backend == gputypes.BackendGL {
+		switch b.backend {
+		case gputypes.BackendGL:
 			t.Skip("GL clamps depth to the depth range only with GL_DEPTH_CLAMP, which disables clipping")
+		case gputypes.BackendMetal:
+			t.Skip("Metal clamps depth only with MTLDepthClipModeClamp, which disables clipping")
 		}
 		for _, tc := range []struct {
 			name string
