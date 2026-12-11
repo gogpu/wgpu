@@ -14,12 +14,12 @@
 package egl
 
 import (
-	"log/slog"
 	"sync"
 	"unsafe"
 
 	"github.com/go-webgpu/goffi/ffi"
 	"github.com/go-webgpu/goffi/types"
+	"github.com/gogpu/wgpu/internal/hal"
 )
 
 var (
@@ -50,24 +50,24 @@ func InitWaylandEGL() bool {
 		if err != nil {
 			waylandEGLLib, err = ffi.LoadLibrary("libwayland-egl.so")
 			if err != nil {
-				slog.Debug("egl: libwayland-egl unavailable", "error", err)
+				hal.Logger().Debug("egl: libwayland-egl unavailable", "error", err)
 				return
 			}
 		}
 
 		symWlEGLWindowCreate, err = ffi.GetSymbol(waylandEGLLib, "wl_egl_window_create")
 		if err != nil {
-			slog.Debug("egl: wl_egl_window_create not found", "error", err)
+			hal.Logger().Debug("egl: wl_egl_window_create not found", "error", err)
 			return
 		}
 		symWlEGLWindowDestroy, err = ffi.GetSymbol(waylandEGLLib, "wl_egl_window_destroy")
 		if err != nil {
-			slog.Debug("egl: wl_egl_window_destroy not found", "error", err)
+			hal.Logger().Debug("egl: wl_egl_window_destroy not found", "error", err)
 			return
 		}
 		symWlEGLWindowResize, err = ffi.GetSymbol(waylandEGLLib, "wl_egl_window_resize")
 		if err != nil {
-			slog.Debug("egl: wl_egl_window_resize not found", "error", err)
+			hal.Logger().Debug("egl: wl_egl_window_resize not found", "error", err)
 			return
 		}
 
@@ -79,7 +79,7 @@ func InitWaylandEGL() bool {
 				types.SInt32TypeDescriptor,  // width
 				types.SInt32TypeDescriptor,  // height
 			}); err != nil {
-			slog.Debug("egl: failed to prepare wl_egl_window_create CIF", "error", err)
+			hal.Logger().Debug("egl: failed to prepare wl_egl_window_create CIF", "error", err)
 			return
 		}
 
@@ -89,7 +89,7 @@ func InitWaylandEGL() bool {
 			[]*types.TypeDescriptor{
 				types.PointerTypeDescriptor,
 			}); err != nil {
-			slog.Debug("egl: failed to prepare wl_egl_window_destroy CIF", "error", err)
+			hal.Logger().Debug("egl: failed to prepare wl_egl_window_destroy CIF", "error", err)
 			return
 		}
 
@@ -103,12 +103,12 @@ func InitWaylandEGL() bool {
 				types.SInt32TypeDescriptor,  // dx
 				types.SInt32TypeDescriptor,  // dy
 			}); err != nil {
-			slog.Debug("egl: failed to prepare wl_egl_window_resize CIF", "error", err)
+			hal.Logger().Debug("egl: failed to prepare wl_egl_window_resize CIF", "error", err)
 			return
 		}
 
 		waylandEGLReady = true
-		slog.Debug("egl: libwayland-egl loaded — Wayland EGL window support available")
+		hal.Logger().Debug("egl: libwayland-egl loaded — Wayland EGL window support available")
 	})
 	return waylandEGLReady
 }

@@ -267,11 +267,16 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 			}
 		}
 
+		driverProps, haveDriver := i.driverProperties(device, adapter.ext)
+		driverName, driverInfo := driverStrings(&driverProps, haveDriver, props.ApiVersion)
+
 		hal.Logger().Info("vulkan: adapter found",
 			"name", deviceName,
 			"type", deviceType,
 			"vendor", vendorIDToName(props.VendorID),
 			"apiVersion", fmt.Sprintf("%d.%d.%d", vkVersionMajor(props.ApiVersion), vkVersionMinor(props.ApiVersion), vkVersionPatch(props.ApiVersion)),
+			"driver", driverName,
+			"driverInfo", driverInfo,
 		)
 
 		adapters = append(adapters, hal.ExposedAdapter{
@@ -282,15 +287,12 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 				VendorID:   props.VendorID,
 				DeviceID:   props.DeviceID,
 				DeviceType: deviceType,
-				Driver:     "Vulkan",
-				DriverInfo: fmt.Sprintf("Vulkan %d.%d.%d",
-					vkVersionMajor(props.ApiVersion),
-					vkVersionMinor(props.ApiVersion),
-					vkVersionPatch(props.ApiVersion)),
-				Backend: gputypes.BackendVulkan,
+				Driver:     driverName,
+				DriverInfo: driverInfo,
+				Backend:    gputypes.BackendVulkan,
 			},
 			Identity: i.adapterIdentity(device, adapter.ext),
-			Features: featuresFromPhysicalDevice(&features, props.ApiVersion) | adapter.extendedWebGPUFeatures(queueFamily),
+			Features: featuresFromPhysicalDevice(&features) | adapter.extendedWebGPUFeatures(queueFamily),
 			Capabilities: hal.Capabilities{
 				// Vulkan records pipeline barriers in the command buffer.
 				RecordsTransitions:    true,
@@ -627,7 +629,7 @@ func vendorIDToName(id uint32) string {
 
 // featuresFromPhysicalDevice maps Vulkan physical device features to WebGPU features.
 // Reference: wgpu-hal/src/vulkan/adapter.rs:584-829
-func featuresFromPhysicalDevice(features *vk.PhysicalDeviceFeatures, apiVersion uint32) gputypes.Features {
+func featuresFromPhysicalDevice(features *vk.PhysicalDeviceFeatures) gputypes.Features {
 	var result gputypes.Features
 
 	// Texture compression features
@@ -647,11 +649,6 @@ func featuresFromPhysicalDevice(features *vk.PhysicalDeviceFeatures, apiVersion 
 	}
 	if features.MultiDrawIndirect != 0 {
 		result |= gputypes.Features(gputypes.FeatureMultiDrawIndirect)
-	}
-
-	// DrawIndirectCount is core in Vulkan 1.2+ (FeatureMultiDrawIndirectCount).
-	if supportsDrawIndirectCountFeature(apiVersion) {
-		result |= gputypes.Features(gputypes.FeatureMultiDrawIndirectCount)
 	}
 
 	// Depth/clipping features
@@ -790,7 +787,13 @@ func limitsFromProps(props *vk.PhysicalDeviceProperties) gputypes.Limits {
 	limits.MaxComputeWorkgroupSizeX = vkLimits.MaxComputeWorkGroupSize[0]
 	limits.MaxComputeWorkgroupSizeY = vkLimits.MaxComputeWorkGroupSize[1]
 	limits.MaxComputeWorkgroupSizeZ = vkLimits.MaxComputeWorkGroupSize[2]
-	limits.MaxComputeWorkgroupsPerDimension = vkLimits.MaxComputeWorkGroupCount[0]
+	// WebGPU has one limit for all three dispatch dimensions; Vulkan has one
+	// per dimension, and drivers commonly report 2^31-1 for X but 65535 for
+	// Y and Z (NVIDIA, Intel ANV). Taking X alone let a dispatch through
+	// validation that vkCmdDispatch rejects in Y or Z
+	// (VUID-vkCmdDispatch-groupCountY-00387). Rust wgpu-hal takes the min too.
+	limits.MaxComputeWorkgroupsPerDimension = min(vkLimits.MaxComputeWorkGroupCount[0],
+		vkLimits.MaxComputeWorkGroupCount[1], vkLimits.MaxComputeWorkGroupCount[2])
 
 	// Push constants
 	limits.MaxPushConstantSize = vkLimits.MaxPushConstantsSize

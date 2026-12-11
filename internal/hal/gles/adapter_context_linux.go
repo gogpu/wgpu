@@ -7,7 +7,6 @@ package gles
 
 import (
 	"fmt"
-	"log/slog"
 	"runtime"
 	"sync"
 
@@ -84,7 +83,7 @@ func (c *AdapterContext) Acquire() bool {
 func (c *AdapterContext) Release() {
 	last, err := c.refs.Release()
 	if err != nil {
-		slog.Error("gles: AdapterContext released more often than acquired", "err", err)
+		hal.Logger().Error("gles: AdapterContext released more often than acquired", "err", err)
 		return
 	}
 	if !last {
@@ -131,11 +130,11 @@ func (c *AdapterContext) Lock() (*gl.Context, error) {
 		return nil, err
 	}
 	if c.eglCtx == nil {
-		slog.Error("gles: AdapterContext.Lock: nil egl context")
+		hal.Logger().Error("gles: AdapterContext.Lock: nil egl context")
 		return c.gl, nil
 	}
 	if err := c.eglCtx.MakeCurrent(); err != nil {
-		slog.Error("gles: AdapterContext.Lock MakeCurrent failed", "err", err)
+		hal.Logger().Error("gles: AdapterContext.Lock MakeCurrent failed", "err", err)
 	}
 	return c.gl, nil
 }
@@ -150,11 +149,11 @@ func (c *AdapterContext) LockForSurface(surf egl.EGLSurface) (*gl.Context, error
 		return nil, err
 	}
 	if c.eglCtx == nil {
-		slog.Error("gles: AdapterContext.LockForSurface: nil egl context")
+		hal.Logger().Error("gles: AdapterContext.LockForSurface: nil egl context")
 		return c.gl, nil
 	}
 	if err := c.eglCtx.MakeCurrentSurface(surf); err != nil {
-		slog.Error("gles: AdapterContext.LockForSurface MakeCurrent failed",
+		hal.Logger().Error("gles: AdapterContext.LockForSurface MakeCurrent failed",
 			"err", err,
 			"surface", fmt.Sprintf("0x%x", surf))
 	}
@@ -184,7 +183,7 @@ func (c *AdapterContext) Unlock() {
 	// Check eglCtx first so Unlock is safe before egl.Init (unit tests, teardown).
 	if c.eglCtx != nil && egl.GetCurrentContext() != egl.NoContext {
 		if egl.MakeCurrent(c.eglCtx.Display(), egl.NoSurface, egl.NoSurface, egl.NoContext) == egl.False {
-			slog.Error("gles: AdapterContext.Unlock UnmakeCurrent failed",
+			hal.Logger().Error("gles: AdapterContext.Unlock UnmakeCurrent failed",
 				"err", fmt.Sprintf("0x%x", egl.GetError()))
 		}
 	}

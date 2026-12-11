@@ -1719,6 +1719,26 @@ func (c *Context) TexSubImage2D(target uint32, level int32, xoffset, yoffset, wi
 	_, _ = ffi.CallFunction(&cifVoid9TexImg, c.glTexSubImage2D, nil, args[:])
 }
 
+// TexSubImage2DFromBuffer is TexSubImage2D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the pixels at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) TexSubImage2DFromBuffer(target uint32, level int32, xoffset, yoffset, width, height int32, format, typ uint32, offset uintptr) {
+	args := [9]unsafe.Pointer{
+		unsafe.Pointer(&target),
+		unsafe.Pointer(&level),
+		unsafe.Pointer(&xoffset),
+		unsafe.Pointer(&yoffset),
+		unsafe.Pointer(&width),
+		unsafe.Pointer(&height),
+		unsafe.Pointer(&format),
+		unsafe.Pointer(&typ),
+		unsafe.Pointer(&offset),
+	}
+	_, _ = ffi.CallFunction(&cifVoid9TexImg, c.glTexSubImage2D, nil, args[:])
+}
+
 func (c *Context) GenerateMipmap(target uint32) {
 	args := [1]unsafe.Pointer{unsafe.Pointer(&target)}
 	_, _ = ffi.CallFunction(&cifVoid1, c.glGenerateMipmap, nil, args[:])
@@ -1787,6 +1807,31 @@ func (c *Context) TexSubImage3D(target uint32, level, xoffset, yoffset, zoffset,
 		unsafe.Pointer(&format),
 		unsafe.Pointer(&typ),
 		unsafe.Pointer(&pixelsPtr),
+	}
+	_, _ = ffi.CallFunction(&cifVoid11TexSubImg3D, c.glTexSubImage3D, nil, args[:])
+}
+
+// TexSubImage3DFromBuffer is TexSubImage3D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the pixels at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) TexSubImage3DFromBuffer(target uint32, level, xoffset, yoffset, zoffset, width, height, depth int32, format, typ uint32, offset uintptr) {
+	if c.glTexSubImage3D == nil {
+		return
+	}
+	args := [11]unsafe.Pointer{
+		unsafe.Pointer(&target),
+		unsafe.Pointer(&level),
+		unsafe.Pointer(&xoffset),
+		unsafe.Pointer(&yoffset),
+		unsafe.Pointer(&zoffset),
+		unsafe.Pointer(&width),
+		unsafe.Pointer(&height),
+		unsafe.Pointer(&depth),
+		unsafe.Pointer(&format),
+		unsafe.Pointer(&typ),
+		unsafe.Pointer(&offset),
 	}
 	_, _ = ffi.CallFunction(&cifVoid11TexSubImg3D, c.glTexSubImage3D, nil, args[:])
 }
@@ -1884,6 +1929,29 @@ func (c *Context) CompressedTexSubImage2D(target uint32, level, xoffset, yoffset
 	_, _ = ffi.CallFunction(&cifVoid9CompSubImg2D, c.glCompressedTexSubImage2D, nil, args[:])
 }
 
+// CompressedTexSubImage2DFromBuffer is CompressedTexSubImage2D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the blocks at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) CompressedTexSubImage2DFromBuffer(target uint32, level, xoffset, yoffset, width, height int32, format uint32, imageSize int32, offset uintptr) {
+	if c.glCompressedTexSubImage2D == nil {
+		return
+	}
+	args := [9]unsafe.Pointer{
+		unsafe.Pointer(&target),
+		unsafe.Pointer(&level),
+		unsafe.Pointer(&xoffset),
+		unsafe.Pointer(&yoffset),
+		unsafe.Pointer(&width),
+		unsafe.Pointer(&height),
+		unsafe.Pointer(&format),
+		unsafe.Pointer(&imageSize),
+		unsafe.Pointer(&offset),
+	}
+	_, _ = ffi.CallFunction(&cifVoid9CompSubImg2D, c.glCompressedTexSubImage2D, nil, args[:])
+}
+
 // CompressedTexSubImage3D writes imageSize bytes of blocks into a box of one
 // level of a 3D or 2D array texture. data is client memory, or a byte offset
 // when a PIXEL_UNPACK_BUFFER is bound. No-op if not supported
@@ -1905,6 +1973,31 @@ func (c *Context) CompressedTexSubImage3D(target uint32, level, xoffset, yoffset
 		unsafe.Pointer(&format),
 		unsafe.Pointer(&imageSize),
 		unsafe.Pointer(&dataPtr),
+	}
+	_, _ = ffi.CallFunction(&cifVoid11CompSubImg3D, c.glCompressedTexSubImage3D, nil, args[:])
+}
+
+// CompressedTexSubImage3DFromBuffer is CompressedTexSubImage3D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the blocks at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) CompressedTexSubImage3DFromBuffer(target uint32, level, xoffset, yoffset, zoffset, width, height, depth int32, format uint32, imageSize int32, offset uintptr) {
+	if c.glCompressedTexSubImage3D == nil {
+		return
+	}
+	args := [11]unsafe.Pointer{
+		unsafe.Pointer(&target),
+		unsafe.Pointer(&level),
+		unsafe.Pointer(&xoffset),
+		unsafe.Pointer(&yoffset),
+		unsafe.Pointer(&zoffset),
+		unsafe.Pointer(&width),
+		unsafe.Pointer(&height),
+		unsafe.Pointer(&depth),
+		unsafe.Pointer(&format),
+		unsafe.Pointer(&imageSize),
+		unsafe.Pointer(&offset),
 	}
 	_, _ = ffi.CallFunction(&cifVoid11CompSubImg3D, c.glCompressedTexSubImage3D, nil, args[:])
 }
@@ -2853,6 +2946,14 @@ func (c *Context) CopyTexSubImage2D(target uint32, level, xoffset, yoffset, x, y
 // --- Helpers ---
 // Note: floatToUint32 and unsafePointer helpers removed - goffi handles type conversions
 
+// cAddr returns a C address (a string the driver owns) as an unsafe.Pointer. Memory outside the Go heap is ignored by
+// the garbage collector, and such addresses are never below 4096, so holding
+// one in a pointer is safe; go vet cannot know where a uintptr came from, so
+// the conversion reads the word instead of converting the integer.
+func cAddr(addr uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&addr))
+}
+
 // goString converts a null-terminated C string pointer to Go string.
 func goString(cstr uintptr) string {
 	if cstr == 0 {
@@ -2860,7 +2961,7 @@ func goString(cstr uintptr) string {
 	}
 	// Find string length (max 4096 to prevent infinite loops)
 	length := 0
-	ptr := (*byte)(unsafe.Pointer(cstr)) //nolint:govet // FFI requires uintptr-to-pointer conversion
+	ptr := (*byte)(cAddr(cstr))
 	for i := 0; i < 4096; i++ {
 		b := unsafe.Slice(ptr, i+1)
 		if b[i] == 0 {

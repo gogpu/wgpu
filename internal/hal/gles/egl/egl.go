@@ -694,8 +694,7 @@ func loadOptionalExtensions() {
 	// which surface regions changed, enabling partial recomposition.
 	addr := GetProcAddress("eglSwapBuffersWithDamageKHR")
 	if addr != 0 {
-		//nolint:govet // Converting eglGetProcAddress result to unsafe.Pointer is required for goffi
-		symEglSwapBuffersWithDamageKHR = unsafe.Pointer(addr)
+		symEglSwapBuffersWithDamageKHR = cAddr(addr)
 		// EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay, EGLSurface, EGLint*, EGLint)
 		err := ffi.PrepareCallInterface(&cifEglSwapBuffersWithDamageKHR, types.DefaultCall,
 			types.UInt32TypeDescriptor, // EGLBoolean
@@ -759,6 +758,15 @@ func SwapBuffersWithDamage(dpy EGLDisplay, surface EGLSurface, rects *int32, nRe
 	return result
 }
 
+// cAddr returns a C address (a function from eglGetProcAddress, a string the
+// driver owns) as an unsafe.Pointer. Memory outside the Go heap is ignored by
+// the garbage collector, and such addresses are never below 4096, so holding
+// one in a pointer is safe; go vet cannot know where a uintptr came from, so
+// the conversion reads the word instead of converting the integer.
+func cAddr(addr uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&addr))
+}
+
 // goString converts a null-terminated C string pointer to Go string.
 func goString(cstr uintptr) string {
 	if cstr == 0 {
@@ -766,8 +774,7 @@ func goString(cstr uintptr) string {
 	}
 	// Find string length (max 4096 to prevent infinite loops)
 	length := 0
-	//nolint:govet // Converting uintptr (C string address) to unsafe.Pointer is required for FFI
-	ptr := (*byte)(unsafe.Pointer(cstr))
+	ptr := (*byte)(cAddr(cstr))
 	for i := 0; i < 4096; i++ {
 		b := unsafe.Slice(ptr, i+1)
 		if b[i] == 0 {

@@ -783,8 +783,6 @@ func generateCommands(registry *Registry, outDir string) error {
 	fmt.Fprintln(f, "")
 	fmt.Fprintln(f, "import (")
 	fmt.Fprintln(f, "\t\"unsafe\"")
-	fmt.Fprintln(f, "")
-	fmt.Fprintln(f, "\t\"github.com/go-webgpu/goffi/ffi\"")
 	fmt.Fprintln(f, ")")
 	fmt.Fprintln(f, "")
 	fmt.Fprintln(f, "// Prevent unused import error")
@@ -1211,21 +1209,38 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 	}
 	fmt.Fprintln(f, "\t}")
 
-	// Call ffi.CallFunction with goffi error checking (VK-002).
-	// goffi v0.6.0 returns (syscall.Errno, error); errno unused for Vulkan (VkResult is the API error).
+	// Call ffi.CallFunction (through ffiCall) with goffi error checking (VK-002).
+	// goffi v0.6.0 returns (syscall.Errno, error); errno unused for Vulkan (VkResult is the API error),
+	// so ffiCall returns the error only.
 	// A nil function pointer was once a silent zero (gogpu#119: false VK_SUCCESS with null output
 	// handles); goffi v0.6.8 rejects it (ffi.go:325, InvalidCallInterfaceError), so the Tier-1 error
 	// check below already fails closed. The explicit guard emitted first is belt-and-braces: it keeps
 	// the failure at the binding regardless of the FFI layer's internals.
+	//
+	// The call goes through ffiCall (ffi_call.go), which keeps args, the scalar
+	// parameters and the result on the stack instead of allocating each of them
+	// per call. The memory a pointer argument points to must still be heap (it
+	// reaches C as an integer word, and a goroutine stack can move), so every
+	// pointer argument is passed to ffiEscape under ffiAlwaysFalse, as cgo does
+	// with _Cgo_use, and after the call, where cgo places it: the pointers are
+	// then visibly live until the call has returned, so nothing rests on the
+	// liveness of the argument block.
 	resultPtr := "nil"
 	if hasReturn {
 		resultPtr = "unsafe.Pointer(&result)"
 	}
+	escapes := pointerArgExprs(params)
 	if returnType == "VkResult" {
 		// Tier 1 (ADR-049): VkResult functions — refuse a missing proc, then check the FFI
 		// transport error, then the API result.
 		fmt.Fprintf(f, "\tif c.%s == nil {\n\t\treturn ErrorInitializationFailed\n\t}\n", goFieldName)
-		fmt.Fprintf(f, "\tif _, err := ffi.CallFunction(&%s, c.%s, %s, args[:]); err != nil {\n", callInterface, goFieldName, resultPtr)
+		if len(escapes) == 0 {
+			fmt.Fprintf(f, "\tif err := ffiCall(&%s, c.%s, %s, args[:]); err != nil {\n", callInterface, goFieldName, resultPtr)
+		} else {
+			fmt.Fprintf(f, "\tcallErr := ffiCall(&%s, c.%s, %s, args[:])\n", callInterface, goFieldName, resultPtr)
+			writeEscapes(f, escapes)
+			fmt.Fprintln(f, "\tif callErr != nil {")
+		}
 		fmt.Fprintln(f, "\t\treturn ErrorInitializationFailed")
 		fmt.Fprintln(f, "\t}")
 	} else {
@@ -1235,7 +1250,8 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 			fmt.Fprint(f, " 0")
 		}
 		fmt.Fprintln(f, "\n\t}")
-		fmt.Fprintf(f, "\t_, _ = ffi.CallFunction(&%s, c.%s, %s, args[:])\n", callInterface, goFieldName, resultPtr)
+		fmt.Fprintf(f, "\t_ = ffiCall(&%s, c.%s, %s, args[:])\n", callInterface, goFieldName, resultPtr)
+		writeEscapes(f, escapes)
 	}
 
 	// Return result
@@ -1251,6 +1267,40 @@ func generateCommandMethod(f *os.File, cmd Command) error {
 	fmt.Fprintln(f, "")
 
 	return nil
+}
+
+// pointerArgExprs returns, for each parameter that passes a Go pointer to C,
+// the unsafe.Pointer expression of that pointer: a *T parameter, or the
+// decayed pointer of a C array parameter (passed as a Go array value). char*
+// and T** parameters are uintptr in Go; they carry no pointer the compiler
+// tracks, so there is nothing to keep escaping, and keeping their memory alive
+// and in place stays the caller's job (see ffi_call.go).
+func pointerArgExprs(params []Param) []string {
+	var exprs []string
+	for _, param := range params {
+		if strings.Contains(param.RawXML, "[") && !strings.Contains(param.RawXML, "*") {
+			exprs = append(exprs, param.Name+"Ptr")
+			continue
+		}
+		if strings.HasPrefix(vkToGoParamType(param), "*") {
+			exprs = append(exprs, "unsafe.Pointer("+param.Name+")")
+		}
+	}
+	return exprs
+}
+
+// writeEscapes emits the never-taken block that keeps the targets of the
+// pointer arguments on the heap (see ffiEscape in ffi_call.go). It goes after
+// the call, where cgo places its _Cgo_use.
+func writeEscapes(f *os.File, exprs []string) {
+	if len(exprs) == 0 {
+		return
+	}
+	fmt.Fprintln(f, "\tif ffiAlwaysFalse {")
+	for _, e := range exprs {
+		fmt.Fprintf(f, "\t\tffiEscape(%s)\n", e)
+	}
+	fmt.Fprintln(f, "\t}")
 }
 
 // vkToGoParamType converts Vulkan parameter type to Go type

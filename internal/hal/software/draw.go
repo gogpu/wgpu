@@ -5,7 +5,6 @@ package software
 import (
 	"encoding/binary"
 	"errors"
-	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -684,7 +683,7 @@ func (r *RenderPassEncoder) fetchTrianglesSPIRV(
 			ctx.Inputs = inputs
 			outputs, err := parsed.ExecuteWithContext(vsEntry, ctx)
 			if err != nil {
-				slog.Debug("software: SPIR-V vertex shader failed",
+				hal.Logger().Debug("software: SPIR-V vertex shader failed",
 					"vertex", vertexID, "instance", instanceID, "error", err)
 				return nil
 			}

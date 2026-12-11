@@ -112,6 +112,11 @@ type extendedFeatureSupport struct {
 	sizeControl *vk.PhysicalDeviceSubgroupSizeControlFeatures
 	integerDot  *vk.PhysicalDeviceShaderIntegerDotProductFeatures
 	demote      *vk.PhysicalDeviceShaderDemoteToHelperInvocationFeatures
+	// drawIndirectCount is VkPhysicalDeviceVulkan12Features::drawIndirectCount,
+	// read on Vulkan 1.2 and later. The vkCmdDraw*IndirectCount commands are
+	// core in 1.2 but may only be called when this optional feature is
+	// enabled (VUID-vkCmdDrawIndirectCount-None-04445).
+	drawIndirectCount bool
 	// subgroup is VkPhysicalDeviceSubgroupProperties, read through
 	// vkGetPhysicalDeviceProperties2 on Vulkan 1.1 and later.
 	subgroup *vk.PhysicalDeviceSubgroupProperties
@@ -299,6 +304,15 @@ func (s *extendedFeatureSupport) webGPUFeatures(family vk.QueueFamilyProperties)
 	if family.TimestampValidBits >= minTimestampValidBits {
 		result |= gputypes.Features(gputypes.FeatureTimestampQuery)
 	}
+	// The indirect-count draws need the Vulkan 1.2 drawIndirectCount feature
+	// or VK_KHR_draw_indirect_count (VUID-vkCmdDrawIndirectCount-None-04445);
+	// the API version alone does not grant them. Rust wgpu-hal takes the
+	// extension route (vulkan/adapter.rs); this backend already chains the
+	// Vulkan 1.2 feature struct, so it uses the feature. A Vulkan 1.1 device
+	// with only the extension is not offered the feature.
+	if s.drawIndirectCount {
+		result |= gputypes.Features(gputypes.FeatureMultiDrawIndirectCount)
+	}
 	return result | s.shaderCapabilityFeatures()
 }
 
@@ -326,6 +340,22 @@ func (s *extendedFeatureSupport) shaderCapabilityFeatures() gputypes.Features {
 	set(gputypes.FeatureShaderDrawIndex, s.drawParameters())
 	set(gputypes.FeatureRayQuery, s.rayQuery())
 	return result | s.subgroupFeatures()
+}
+
+// queryDrawIndirectCount reads VkPhysicalDeviceVulkan12Features::drawIndirectCount
+// on a Vulkan 1.2 device, in its own query: the Vulkan 1.2 struct repeats
+// members of structs chained above.
+func (i *Instance) queryDrawIndirectCount(device vk.PhysicalDevice, s *extendedFeatureSupport) bool {
+	if s.apiVersion < vkMakeVersion(1, 2, 0) {
+		return false
+	}
+	vulkan12 := vk.PhysicalDeviceVulkan12Features{SType: vk.StructureTypePhysicalDeviceVulkan12Features}
+	features2 := vk.PhysicalDeviceFeatures2{
+		SType: vk.StructureTypePhysicalDeviceFeatures2,
+		PNext: (*uintptr)(unsafe.Pointer(&vulkan12)),
+	}
+	i.cmds.GetPhysicalDeviceFeatures2(device, &features2)
+	return vulkan12.DrawIndirectCount != 0
 }
 
 // extendedWebGPUFeatures returns the features decided by the pNext feature
@@ -451,6 +481,7 @@ func (i *Instance) queryExtendedFeatures(device vk.PhysicalDevice, props *vk.Phy
 	if features2.PNext != nil {
 		i.cmds.GetPhysicalDeviceFeatures2(device, &features2)
 	}
+	s.drawIndirectCount = i.queryDrawIndirectCount(device, s)
 	s.subgroup = i.subgroupProperties(device, s)
 	s.asProperties = i.accelerationStructureProperties(device, s)
 	return s
@@ -472,20 +503,47 @@ func (i *Instance) subgroupProperties(device vk.PhysicalDevice, s *extendedFeatu
 	return subgroup
 }
 
-// driverID returns the driver of the physical device from
-// VkPhysicalDeviceDriverProperties (Vulkan 1.2 or VK_KHR_driver_properties),
-// or 0 when the device cannot report it.
-func (i *Instance) driverID(device vk.PhysicalDevice, s *extendedFeatureSupport) vk.DriverId {
-	if s.apiVersion < vkMakeVersion(1, 2, 0) && !s.extensions[extDriverProperties] {
-		return 0
-	}
+// driverProperties returns VkPhysicalDeviceDriverProperties of the physical
+// device (Vulkan 1.2 or VK_KHR_driver_properties), and false when the device
+// cannot report them.
+func (i *Instance) driverProperties(device vk.PhysicalDevice, s *extendedFeatureSupport) (vk.PhysicalDeviceDriverProperties, bool) {
 	driver := vk.PhysicalDeviceDriverProperties{SType: vk.StructureTypePhysicalDeviceDriverProperties}
+	if s.apiVersion < vkMakeVersion(1, 2, 0) && !s.extensions[extDriverProperties] {
+		return driver, false
+	}
 	props2 := vk.PhysicalDeviceProperties2{
 		SType: vk.StructureTypePhysicalDeviceProperties2,
 		PNext: (*uintptr)(unsafe.Pointer(&driver)),
 	}
 	i.cmds.GetPhysicalDeviceProperties2(device, &props2)
+	driver.PNext = nil
+	return driver, true
+}
+
+// driverID returns the driver of the physical device from
+// VkPhysicalDeviceDriverProperties, or 0 when the device cannot report it.
+func (i *Instance) driverID(device vk.PhysicalDevice, s *extendedFeatureSupport) vk.DriverId {
+	driver, _ := i.driverProperties(device, s)
 	return driver.DriverID
+}
+
+// driverStrings returns AdapterInfo.Driver and DriverInfo: the driver's name
+// and its version string from VkPhysicalDeviceDriverProperties (for example
+// "NVIDIA" and "580.95.05", or "llvmpipe" and "Mesa 26.2.8 (LLVM 21.1.8)"),
+// as Rust wgpu-hal reports them. A driver that cannot report them, or leaves
+// them empty, keeps "Vulkan" and the API version.
+func driverStrings(driver *vk.PhysicalDeviceDriverProperties, ok bool, apiVersion uint32) (name, info string) {
+	if ok {
+		name = cStringToGo(driver.DriverName[:])
+		info = cStringToGo(driver.DriverInfo[:])
+	}
+	if name == "" {
+		name = "Vulkan"
+	}
+	if info == "" {
+		info = fmt.Sprintf("Vulkan %d.%d.%d", vkVersionMajor(apiVersion), vkVersionMinor(apiVersion), vkVersionPatch(apiVersion))
+	}
+	return name, info
 }
 
 // intelIGPUOutdatedForRobustness2 reports an Intel integrated GPU on the
@@ -514,6 +572,15 @@ func (i *Instance) deviceExtensions(device vk.PhysicalDevice) map[string]bool {
 		names[cStringToGo(props[j].ExtensionName[:])] = true
 	}
 	return names
+}
+
+// subgroupStages returns the stages the device runs subgroup operations in
+// (VkPhysicalDeviceSubgroupProperties::supportedStages), none when unknown.
+func (s *extendedFeatureSupport) subgroupStages() vk.ShaderStageFlags {
+	if s == nil || s.subgroup == nil {
+		return 0
+	}
+	return s.subgroup.SupportedStages
 }
 
 // enableableFeatures are the features Open enables through the device create
@@ -590,6 +657,8 @@ func (s *extendedFeatureSupport) enable(c *deviceFeatureChain, requested gputype
 	// Vulkan 1.2, so bufferDeviceAddress always goes in the Vulkan 1.2 struct.
 	rayQuery := requested.Contains(gputypes.FeatureRayQuery)
 	vulkan12 := s.apiVersion >= vkMakeVersion(1, 2, 0)
+	drawIndirectCount := vulkan12 && s.drawIndirectCount &&
+		requested.Contains(gputypes.FeatureMultiDrawIndirectCount)
 
 	c.core = s.core
 	c.core.GeometryShader = boolToVk(requested.Contains(gputypes.FeaturePrimitiveIndex))
@@ -603,8 +672,9 @@ func (s *extendedFeatureSupport) enable(c *deviceFeatureChain, requested gputype
 		*tail = (*uintptr)(ptr)
 		tail = next
 	}
-	if timelineSemaphore || (vulkan12 && (f16 || int64Atomics || rayQuery)) {
+	if timelineSemaphore || drawIndirectCount || (vulkan12 && (f16 || int64Atomics || rayQuery)) {
 		c.vulkan12.TimelineSemaphore = boolToVk(timelineSemaphore)
+		c.vulkan12.DrawIndirectCount = boolToVk(drawIndirectCount)
 		c.vulkan12.BufferDeviceAddress = boolToVk(vulkan12 && rayQuery)
 		c.vulkan12.ShaderFloat16 = boolToVk(vulkan12 && f16)
 		c.vulkan12.ShaderBufferInt64Atomics = boolToVk(vulkan12 && int64Atomics)

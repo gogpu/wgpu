@@ -8,6 +8,7 @@ package gles
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"unsafe"
 
 	"github.com/gogpu/gputypes"
@@ -667,7 +668,7 @@ func (e *CommandEncoder) setBindGroup(index uint32, bg *BindGroup, offsets []uin
 	e.commands = append(e.commands, &SetBindGroupCommand{
 		index:                   index,
 		group:                   bg,
-		dynamicOffsets:          offsets,
+		dynamicOffsets:          slices.Clone(offsets), // played back later; the caller reuses offsets
 		maxTextureUnits:         e.maxTextureUnits,
 		depthStencilTextureMode: e.depthStencilTextureMode,
 		groupInfos:              groupInfos,
@@ -2385,13 +2386,6 @@ type CopyBufferToTextureCommand struct {
 	rowsPerImage uint32
 }
 
-// unpackBufferOffset returns a byte offset into the bound PIXEL_UNPACK_BUFFER
-// in the pointer argument GL reads it from. The value is never dereferenced
-// by Go (the govet unsafeptr exclusion for this file in .golangci.yml).
-func unpackBufferOffset(offset uint64) unsafe.Pointer {
-	return unsafe.Pointer(uintptr(offset))
-}
-
 func (c *CopyBufferToTextureCommand) Execute(ctx *gl.Context) {
 	width := int32(c.copySize[0])
 	height := int32(c.copySize[1])
@@ -2418,9 +2412,7 @@ func (c *CopyBufferToTextureCommand) Execute(ctx *gl.Context) {
 			tex: c.dstTex, mipLevel: c.mipLevel, origin: c.origin, size: c.copySize,
 			bytesPerRow: c.bytesPerRow, rowsPerImage: c.rowsPerImage,
 		}
-		cc.upload(ctx, desc.internal, func(offset uint64) unsafe.Pointer {
-			return unpackBufferOffset(c.bufOffset + offset)
-		})
+		cc.upload(ctx, desc.internal, blockSource{offset: c.bufOffset, inBuffer: true})
 		ctx.BindBuffer(gl.PIXEL_UNPACK_BUFFER, 0)
 		ctx.BindTexture(c.dstTex.target, 0)
 		return
@@ -2446,10 +2438,10 @@ func (c *CopyBufferToTextureCommand) Execute(ctx *gl.Context) {
 		// tex_sub_image_3d at get_z_offset). When a PBO is bound, the pixels
 		// pointer is a byte offset into it.
 		ctx.PixelStorei(gl.UNPACK_IMAGE_HEIGHT, int32(c.rowsPerImage))
-		ctx.TexSubImage3D(c.dstTex.target, int32(c.mipLevel),
+		ctx.TexSubImage3DFromBuffer(c.dstTex.target, int32(c.mipLevel),
 			int32(c.origin[0]), int32(c.origin[1]), int32(c.origin[2]),
 			width, height, int32(max(c.copySize[2], 1)),
-			format, dataType, unpackBufferOffset(c.bufOffset))
+			format, dataType, uintptr(c.bufOffset))
 		ctx.PixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0)
 	} else {
 		c.uploadLayers(ctx, format, dataType)
@@ -2472,10 +2464,10 @@ func (c *CopyBufferToTextureCommand) uploadLayers(ctx *gl.Context, format, dataT
 	imageBytes := uint64(c.bytesPerRow) * uint64(max(c.rowsPerImage, c.copySize[1]))
 	for z := uint32(0); z < max(c.copySize[2], 1); z++ {
 		offset := c.bufOffset + uint64(z)*imageBytes
-		ctx.TexSubImage2D(get2DTarget(c.dstTex.target, c.origin[2]+z), int32(c.mipLevel),
+		ctx.TexSubImage2DFromBuffer(get2DTarget(c.dstTex.target, c.origin[2]+z), int32(c.mipLevel),
 			int32(c.origin[0]), int32(c.origin[1]),
 			int32(c.copySize[0]), int32(c.copySize[1]),
-			format, dataType, unpackBufferOffset(offset))
+			format, dataType, uintptr(offset))
 	}
 }
 

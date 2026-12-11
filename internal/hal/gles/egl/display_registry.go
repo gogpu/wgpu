@@ -7,9 +7,9 @@ package egl
 
 import (
 	"fmt"
-	"log/slog"
 
 	"github.com/gogpu/wgpu/internal/eglrefs"
+	"github.com/gogpu/wgpu/internal/hal"
 )
 
 // displayVersion is the EGL version eglInitialize reports.
@@ -53,6 +53,6 @@ func acquireDisplay(display EGLDisplay) (major, minor EGLInt, err error) {
 // a release without an acquire is a reference counting bug in this package.
 func releaseDisplay(display EGLDisplay) {
 	if err := displays.Release(display); err != nil {
-		slog.Error("egl: release display", "display", fmt.Sprintf("0x%x", display), "err", err)
+		hal.Logger().Error("egl: release display", "display", fmt.Sprintf("0x%x", display), "err", err)
 	}
 }

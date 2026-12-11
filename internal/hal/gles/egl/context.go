@@ -48,8 +48,9 @@ type ContextConfig struct {
 	WindowKind *WindowKind
 }
 
-// DefaultContextConfig returns a sensible default context configuration.
-// Creates an OpenGL 3.3 core profile context.
+// DefaultContextConfig returns a sensible default context configuration:
+// an OpenGL core profile context of at least 3.3, the newest the driver
+// makes (contextVersions).
 func DefaultContextConfig() ContextConfig {
 	return ContextConfig{
 		GLVersionMajor: 3,
@@ -112,7 +113,17 @@ func NewContext(config ContextConfig) (*Context, error) {
 
 	// Create EGL context
 	displayExts := QueryString(display, Extensions)
-	eglContext, robust, ctxErr := createEGLContext(display, eglConfig, config, initialRobustness(major, minor, displayExts), displayExts)
+	var eglContext EGLContext
+	var robust robustness
+	var ctxErr EGLInt
+	for _, v := range contextVersions(config) {
+		cfg := config
+		cfg.GLVersionMajor, cfg.GLVersionMinor = v[0], v[1]
+		eglContext, robust, ctxErr = createEGLContext(display, eglConfig, cfg, initialRobustness(major, minor, displayExts), displayExts)
+		if eglContext != NoContext {
+			break
+		}
+	}
 	if eglContext == NoContext {
 		release()
 		return nil, fmt.Errorf("eglCreateContext failed: error 0x%x", ctxErr)
@@ -212,6 +223,33 @@ func chooseEGLConfig(display EGLDisplay, config ContextConfig) (EGLConfig, error
 	}
 
 	return 0, fmt.Errorf("no suitable EGL configs found (tried window+pbuffer and pbuffer-only)")
+}
+
+// newerCoreVersions are the desktop GL core versions asked for before the
+// configured one, newest first: 4.3 is the first with compute shaders and
+// storage buffers, which WebGPU needs.
+var newerCoreVersions = [][2]int{{4, 6}, {4, 5}, {4, 3}}
+
+// contextVersions returns the GL versions to request, in order. For a desktop
+// core profile it starts with the newest versions above the configured one:
+// EGL lets a driver return any version compatible with the request, and Mesa
+// returns its newest, but NVIDIA returns exactly the version asked for, so a
+// 3.3 request got a 3.3 context with GLSL 3.30 and no compute shaders. A
+// driver that cannot make a version refuses it (EGL_BAD_MATCH), and the next
+// one is tried; the configured version stays the last resort. GLES and
+// compatibility requests are made as configured.
+func contextVersions(cfg ContextConfig) [][2]int {
+	want := [2]int{cfg.GLVersionMajor, cfg.GLVersionMinor}
+	if cfg.GLES || !cfg.CoreProfile {
+		return [][2]int{want}
+	}
+	var versions [][2]int
+	for _, v := range newerCoreVersions {
+		if v[0] > want[0] || v[0] == want[0] && v[1] > want[1] {
+			versions = append(versions, v)
+		}
+	}
+	return append(versions, want)
 }
 
 // robustness is the robust buffer access request in a context's attributes.
@@ -425,6 +463,5 @@ func (c *Context) WindowKind() WindowKind {
 // It uses eglGetProcAddress to load both core and extension functions.
 // Returns unsafe.Pointer for compatibility with goffi-based GL context.
 func GetGLProcAddress(name string) unsafe.Pointer {
-	//nolint:govet // Converting uintptr (function address) to unsafe.Pointer is required for FFI
-	return unsafe.Pointer(GetProcAddress(name))
+	return cAddr(GetProcAddress(name))
 }

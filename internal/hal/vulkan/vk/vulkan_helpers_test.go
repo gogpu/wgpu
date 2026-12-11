@@ -7,21 +7,48 @@ package vk
 
 import (
 	"bytes"
+	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"unsafe"
 )
 
+// requireSwitch reports whether the comma-separated WGPU_REQUIRE list names
+// name, case-insensitively (the ecosystem's <REPO>_REQUIRE switch). Items this
+// package does not know are ignored.
+func requireSwitch(name string) bool {
+	for _, item := range strings.Split(os.Getenv("WGPU_REQUIRE"), ",") {
+		if strings.EqualFold(strings.TrimSpace(item), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// skipWithoutVulkanf skips a test that needs a Vulkan driver or device this
+// machine does not have. A runner whose WGPU_REQUIRE lists vulkan (or vvl,
+// which runs on a Vulkan instance) fails the test instead, so a missing
+// driver cannot pass for a tested one.
+func skipWithoutVulkanf(tb testing.TB, format string, args ...any) {
+	tb.Helper()
+	if requireSwitch("vulkan") || requireSwitch("vvl") {
+		tb.Fatalf(format+", but WGPU_REQUIRE=%q requires vulkan", append(args, os.Getenv("WGPU_REQUIRE"))...)
+	}
+	tb.Skipf(format, args...)
+}
+
 // newTestInstance creates a Vulkan 1.1 instance with the given extensions and
-// loads its commands. It skips the test when no Vulkan driver is available.
-func newTestInstance(t *testing.T, extensions ...string) (*Commands, Instance) {
+// loads its commands. It skips the test when no Vulkan driver is available,
+// or fails it when WGPU_REQUIRE lists vulkan (skipWithoutVulkanf).
+func newTestInstance(t testing.TB, extensions ...string) (*Commands, Instance) {
 	t.Helper()
 	if err := Init(); err != nil {
-		t.Skipf("Vulkan not available: %v", err)
+		skipWithoutVulkanf(t, "Vulkan not available: %v", err)
 	}
 	c := NewCommands()
 	if err := c.LoadGlobal(); err != nil {
-		t.Skipf("Vulkan not available: %v", err)
+		skipWithoutVulkanf(t, "Vulkan not available: %v", err)
 	}
 
 	names, ptrs := testCStrings(extensions)
@@ -39,7 +66,7 @@ func newTestInstance(t *testing.T, extensions ...string) (*Commands, Instance) {
 	runtime.KeepAlive(names)
 	runtime.KeepAlive(ptrs)
 	if result != Success {
-		t.Skipf("vkCreateInstance failed: %d", result)
+		skipWithoutVulkanf(t, "vkCreateInstance failed: %d", result)
 	}
 	t.Cleanup(func() { c.DestroyInstance(instance, nil) })
 
@@ -53,12 +80,12 @@ func newTestInstance(t *testing.T, extensions ...string) (*Commands, Instance) {
 // newTestDevice creates a device with one graphics queue on the first physical
 // device that supports all given extensions, and loads its commands. It skips
 // the test when no physical device qualifies.
-func newTestDevice(t *testing.T, c *Commands, instance Instance, extensions ...string) (PhysicalDevice, Device, uint32) {
+func newTestDevice(t testing.TB, c *Commands, instance Instance, extensions ...string) (PhysicalDevice, Device, uint32) {
 	t.Helper()
 	var count uint32
 	c.EnumeratePhysicalDevices(instance, &count, nil)
 	if count == 0 {
-		t.Skip("no Vulkan physical device")
+		skipWithoutVulkanf(t, "no Vulkan physical device")
 	}
 	devices := make([]PhysicalDevice, count)
 	c.EnumeratePhysicalDevices(instance, &count, &devices[0])
