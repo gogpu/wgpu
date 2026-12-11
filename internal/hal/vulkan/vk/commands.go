@@ -233,6 +233,10 @@ func (c *Commands) LoadDevice(device Device) error {
 	c.cmdDrawIndexed = GetDeviceProcAddr(device, "vkCmdDrawIndexed")
 	c.cmdDrawIndirect = GetDeviceProcAddr(device, "vkCmdDrawIndirect")
 	c.cmdDrawIndexedIndirect = GetDeviceProcAddr(device, "vkCmdDrawIndexedIndirect")
+	// Core in Vulkan 1.2; a device below 1.2 leaves them nil (see
+	// HasDrawIndirectCount).
+	c.cmdDrawIndirectCount = GetDeviceProcAddr(device, "vkCmdDrawIndirectCount")
+	c.cmdDrawIndexedIndirectCount = GetDeviceProcAddr(device, "vkCmdDrawIndexedIndirectCount")
 	c.cmdDispatch = GetDeviceProcAddr(device, "vkCmdDispatch")
 	c.cmdDispatchIndirect = GetDeviceProcAddr(device, "vkCmdDispatchIndirect")
 	c.cmdCopyBuffer = GetDeviceProcAddr(device, "vkCmdCopyBuffer")

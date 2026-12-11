@@ -12,6 +12,7 @@ package device
 // descriptors are rwgpu values built by the root, and the handles are internal.
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -412,16 +413,18 @@ func (d *Device) PushErrorScope(filter core.ErrorFilter) error {
 		return err
 	}
 	if d.r != nil {
-		d.r.PushErrorScope(rFilter)
+		if err := d.r.PushErrorScope(rFilter); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 // PopErrorScope pops the most recently pushed error scope. Contract, at most
 // one side set: (info, nil) captured; (nil, nil) captured nothing; (nil, nil)
-// on a lost device — C2's lost-first rule, the stack untouched; (nil, wrapped)
-// when the binding reports a failure, which is also where the not-lost empty
-// stack arrives as this build's documented limit.
+// on a lost device — C2's lost-first rule, the stack untouched; (nil,
+// ErrErrorScopeEmpty) on a live device's empty stack; (nil, wrapped) when the
+// binding reports any other failure.
 func (d *Device) PopErrorScope() (*core.GPUError, error) {
 	if d == nil {
 		return nil, nil //nolint:nilnil // (nil, nil) is the error-scope contract's capture-nothing answer, not a missing error
@@ -429,31 +432,30 @@ func (d *Device) PopErrorScope() (*core.GPUError, error) {
 	if _, lost := d.LostInfo(); lost {
 		return nil, nil //nolint:nilnil // the spec's lost-device pop answers null; ErrErrorScopeEmpty is the not-lost empty-stack case
 	}
-	var instanceR *rwgpu.Instance
-	if d.instance != nil {
-		instanceR = d.instance.InstanceR()
-	}
-	if d.r == nil || instanceR == nil {
+	if d.r == nil {
 		return nil, nil //nolint:nilnil // no binding to pop from: the same capture-nothing answer
 	}
-	errType, message, err := d.r.PopErrorScopeAsync(instanceR)
-	return classifyRustPop(errType, message, err)
+	gpuErr, err := d.r.PopErrorScope()
+	return classifyRustPop(gpuErr, err)
 }
 
 // classifyRustPop turns a settled wgpu-native pop into the four-case contract:
-// (nil, nil) captured nothing; (info, nil) captured; (nil, wrapped) the binding
-// reported a failure. The not-lost empty stack is that last case on this build
-// (the binding raises it), so ErrErrorScopeEmpty is never invented here.
-func classifyRustPop(errType rwgpu.ErrorType, message string, err error) (*core.GPUError, error) {
+// (nil, nil) captured nothing or a lost device; (info, nil) captured; (nil,
+// core.ErrErrorScopeEmpty) the live device's empty stack; (nil, wrapped) any
+// other binding failure.
+func classifyRustPop(gpuErr *rwgpu.GPUError, err error) (*core.GPUError, error) {
 	if err != nil {
+		if errors.Is(err, rwgpu.ErrErrorScopeEmpty) {
+			return nil, core.ErrErrorScopeEmpty
+		}
 		return nil, fmt.Errorf("wgpu: PopErrorScope (rust): %w", err)
 	}
-	if errType == rwgpu.ErrorTypeNoError {
-		return nil, nil //nolint:nilnil // the scope captured nothing: the contract's common answer
+	if gpuErr == nil {
+		return nil, nil //nolint:nilnil // lost or a clean scope: the contract's (nil, nil)
 	}
 	return &core.GPUError{
-		Type:    convertRustErrorType(errType),
-		Message: message,
+		Type:    convertRustErrorFilter(gpuErr.Type),
+		Message: gpuErr.Message,
 	}, nil
 }
 
@@ -541,13 +543,13 @@ func errorFilterToRust(filter core.ErrorFilter) (rwgpu.ErrorFilter, error) {
 }
 
 // convertRustErrorType maps go-webgpu ErrorType to core's ErrorFilter.
-func convertRustErrorType(et rwgpu.ErrorType) core.ErrorFilter {
+func convertRustErrorFilter(et rwgpu.ErrorFilter) core.ErrorFilter {
 	switch et {
-	case rwgpu.ErrorTypeValidation:
+	case rwgpu.ErrorFilterValidation:
 		return core.ErrorFilterValidation
-	case rwgpu.ErrorTypeOutOfMemory:
+	case rwgpu.ErrorFilterOutOfMemory:
 		return core.ErrorFilterOutOfMemory
-	case rwgpu.ErrorTypeInternal:
+	case rwgpu.ErrorFilterInternal:
 		return core.ErrorFilterInternal
 	default:
 		return core.ErrorFilterInternal
