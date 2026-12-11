@@ -161,3 +161,40 @@ func (c *Commands) GetAccelerationStructureBuildSizesKHR(
 	}
 	_, _ = ffi.CallFunction(&SigVoidHandleHandlePtrPtrPtr, c.getAccelerationStructureBuildSizesKHR, nil, args[:])
 }
+
+// HasDrawIndirectCount reports whether vkCmdDrawIndirectCount and
+// vkCmdDrawIndexedIndirectCount were loaded.
+func (c *Commands) HasDrawIndirectCount() (indirect, indexed bool) {
+	return c.cmdDrawIndirectCount != nil, c.cmdDrawIndexedIndirectCount != nil
+}
+
+// CmdDrawIndirectCount wraps vkCmdDrawIndirectCount.
+func (c *Commands) CmdDrawIndirectCount(commandBuffer CommandBuffer, buffer Buffer, offset DeviceSize,
+	countBuffer Buffer, countBufferOffset DeviceSize, maxDrawCount, stride uint32) {
+	c.cmdDrawIndirectCountCall(c.cmdDrawIndirectCount, commandBuffer, buffer, offset, countBuffer, countBufferOffset, maxDrawCount, stride)
+}
+
+// CmdDrawIndexedIndirectCount wraps vkCmdDrawIndexedIndirectCount.
+func (c *Commands) CmdDrawIndexedIndirectCount(commandBuffer CommandBuffer, buffer Buffer, offset DeviceSize,
+	countBuffer Buffer, countBufferOffset DeviceSize, maxDrawCount, stride uint32) {
+	c.cmdDrawIndirectCountCall(c.cmdDrawIndexedIndirectCount, commandBuffer, buffer, offset, countBuffer, countBufferOffset, maxDrawCount, stride)
+}
+
+// cmdDrawIndirectCountCall calls fn, one of the two indirect count draws,
+// which share their parameters.
+func (c *Commands) cmdDrawIndirectCountCall(fn unsafe.Pointer, commandBuffer CommandBuffer, buffer Buffer, offset DeviceSize,
+	countBuffer Buffer, countBufferOffset DeviceSize, maxDrawCount, stride uint32) {
+	if fn == nil {
+		return
+	}
+	args := [7]unsafe.Pointer{
+		unsafe.Pointer(&commandBuffer),
+		unsafe.Pointer(&buffer),
+		unsafe.Pointer(&offset),
+		unsafe.Pointer(&countBuffer),
+		unsafe.Pointer(&countBufferOffset),
+		unsafe.Pointer(&maxDrawCount),
+		unsafe.Pointer(&stride),
+	}
+	_, _ = ffi.CallFunction(&SigVoidCmdDrawIndirectCount, fn, nil, args[:])
+}

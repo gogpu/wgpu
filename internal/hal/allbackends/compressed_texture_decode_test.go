@@ -28,7 +28,8 @@ const texcompressGolden = "../software/internal/texcompress/testdata/gpu_readbac
 // with textureLoad on each backend that offers the format. The software
 // backend must offer texture-compression-bc and texture-compression-etc2 and
 // return the committed GPU readback bit for bit. Each GPU backend must return
-// what the software backend returns: bit for bit for BC6H, BC7, ETC2 and EAC,
+// what the software backend returns: the same code for BC6H, BC7, ETC2 and EAC
+// (storageError),
 // and within one 8-bit code of the format for the BC1-BC5 palette entries,
 // which GPUs round differently (WARP and Intel differ by one code; the
 // tolerances and their sources are in compressed_texture_ideal_test.go).
@@ -156,7 +157,10 @@ func compareBC(t *testing.T, c decodeCase, name string, got, sw []float32) bool 
 		if within(s, want.tol) || within(want.want*scale, want.tol) || want.hasAlt && within(want.alt*scale, want.tol) {
 			continue
 		}
-		if want.interp && within(s, bcInterpolatedCodes*want.tol) {
+		// D3D11.3 bounds an interpolated entry against the reference decode
+		// by absolute_error plus 3% of the endpoints' distance.
+		if want.interp && (within(s, bcInterpolatedCodes*want.tol) ||
+			within(want.want*scale, want.tol+bcEndpointSpreadError*want.spread)) {
 			deviations++
 			t.Logf("%v block %d texel (%d,%d) channel %d: %s %v, software %v, ideal %v: more than one code off",
 				c.format, x/4, x%4, y, ch, name, got[i], sw[i], want.want)
@@ -194,6 +198,10 @@ func compareDecode(t *testing.T, c decodeCase, gotName string, got []float32, wa
 		if srgb && ch < 3 {
 			same = srgbCode(g) == srgbCode(w)
 		}
+		if !same && math.Abs(float64(g)-float64(w)) <= storageError(c.format) {
+			// The same stored code, converted to float another way.
+			same = true
+		}
 		if !same && ch == 3 && bc7Reserved(c, i/4) && (g == 0 || g == 1) {
 			// KDFS "BC7": a decoder given the reserved mode "should return 0
 			// for all channels of all texels, but may return 1.0 in the A
@@ -214,6 +222,26 @@ func compareDecode(t *testing.T, c decodeCase, gotName string, got []float32, wa
 	if bad > 8 {
 		t.Errorf("%v: %d values differ in all", c.format, bad)
 	}
+}
+
+// storageError is how far two decoders that agree on a texel's stored code
+// may differ once it is converted to float. BC7 and ETC2 decode to 8-bit
+// codes, and k/255 against k*(1/255) is one float32 ulp (Mesa's llvmpipe and
+// lavapipe 26.2 differ from Intel and the software decoder by exactly that).
+// EAC decodes to 11 bits that a decoder may keep in 16-bit storage (KDFS
+// "Format R11 EAC" extends the value to 16 bits; llvmpipe is up to 0.03 of
+// an 11-bit code off), so one 16-bit code is allowed. Half-float BC6H stays
+// bit for bit.
+func storageError(f gputypes.TextureFormat) float64 {
+	switch f {
+	case gputypes.TextureFormatEACR11Unorm, gputypes.TextureFormatEACRG11Unorm:
+		return 1.0 / 65535
+	case gputypes.TextureFormatEACR11Snorm, gputypes.TextureFormatEACRG11Snorm:
+		return 1.0 / 32767
+	case gputypes.TextureFormatBC6HRGBUfloat, gputypes.TextureFormatBC6HRGBFloat:
+		return 0
+	}
+	return bcExactError
 }
 
 // bc7Reserved reports whether texel of case c lies in a BC7 block of the
