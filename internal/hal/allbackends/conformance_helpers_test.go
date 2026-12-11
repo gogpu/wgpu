@@ -6,6 +6,8 @@
 package allbackends_test
 
 import (
+	"encoding/binary"
+	"math"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -182,5 +184,38 @@ func confExpect(t *testing.T, what string, img []byte, w uint32, x, y int, want 
 	t.Helper()
 	if got := confPx(img, w, x, y); !confNear(got, want, 2) {
 		t.Errorf("%s pixel (%d, %d) = %v, want %v", what, x, y, got, want)
+	}
+}
+
+// confBuffer creates a buffer of the given usage holding data, padded to a
+// multiple of four bytes.
+func confBuffer(t *testing.T, device *wgpu.Device, data []byte, usage gputypes.BufferUsage) *wgpu.Buffer {
+	t.Helper()
+	size := uint64((len(data) + 3) &^ 3)
+	b := newPublicBuffer(t, device, size, usage|wgpu.BufferUsageCopyDst)
+	padded := make([]byte, size)
+	copy(padded, data)
+	if err := device.Queue().WriteBuffer(b, 0, padded); err != nil {
+		t.Fatalf("WriteBuffer: %v", err)
+	}
+	return b
+}
+
+// confF32 is the little-endian bytes of vals.
+func confF32(vals ...float32) []byte {
+	out := make([]byte, 0, len(vals)*4)
+	for _, v := range vals {
+		out = binary.LittleEndian.AppendUint32(out, math.Float32bits(v))
+	}
+	return out
+}
+
+// confExpectAll checks every texel of target 0 of a raster rig image.
+func confExpectAll(t *testing.T, img rigImage, want [4]float64, tol float64) {
+	t.Helper()
+	for y := range img.size {
+		for x := range img.size {
+			checkTexel(t, "target 0", x, y, img.at(0, x, y), want, tol)
+		}
 	}
 }
