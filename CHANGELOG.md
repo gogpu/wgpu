@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Dependency: go-webgpu/webgpu v0.6.0** (dependency update, PATCH; the `-tags rust` build only — the default build
+  does not import the binding). The binding's device-scoped error scopes and device-lost API: `PushErrorScope`
+  returns an error, `PopErrorScope() (*GPUError, error)` replaces `PopErrorScopeAsync`, `ErrErrorScopeEmpty` names
+  the live empty-stack answer, `ErrorFilter` is renumbered 0/1/2 (wire by name), and the device-lost callback
+  carries `DeviceLostInfo`/`DeviceLostReason`. The rust leg passes `PushErrorScope` failures through, maps
+  `ErrErrorScopeEmpty` to the same-named sentinel and keeps the lost-first pop contract; the removed async pop and
+  the deprecated panicking pop are gone from the binding.
 - **Dependency: go-webgpu/webgpu v0.5.6** (dependency update, PATCH). The v29 boundary fixes: by-value struct ABI
   (the Linux amd64 and Intel macOS `RequestAdapter` abort), pinning, wire layouts, enum converters, map state,
   `InstanceExtras`, the surface/present fix (go-webgpu/webgpu#32), a SPIR-V layout fix and mapped-range validation.
