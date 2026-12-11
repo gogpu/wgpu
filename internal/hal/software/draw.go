@@ -34,11 +34,24 @@ func (r *RenderPassEncoder) executeDraw(vertexCount, instanceCount, firstVertex,
 	target := r.getTargetTexture()
 
 	// A pipeline with a vertex stage runs it, whichever vertex buffer slots
-	// its layouts use and whatever else is bound.
-	if r.executeShaderDraw(w, h, vertexCount, instanceCount, firstVertex, firstInstance) {
+	// its layouts use and whatever else is bound. A stage the interpreter
+	// cannot run draws nothing: it never falls through to the paths below,
+	// which would read vertex buffer 0 as positions or blit a bound texture.
+	if r.pipeline.vertex != nil {
+		if !r.executeShaderDraw(w, h, vertexCount, instanceCount, firstVertex, firstInstance) {
+			hal.Logger().Warn("software: draw skipped, the vertex stage could not run",
+				"pipeline", r.pipeline.desc.Label, "drawIndex", r.drawCount)
+			if !r.cleared {
+				r.applyClear()
+			}
+		}
 		return
 	}
 
+	// The paths below serve only a pipeline without a vertex module, which
+	// core rejects (CreateRenderPipelineErrorMissingVertexModule): HAL-level
+	// callers such as this package's tests reach them.
+	//
 	// No vertex stage and no vertex buffer bound: the fullscreen blit.
 	if r.vertexBufs[0].buffer == nil {
 		if target != nil && r.executeFullscreenBlit(target) {
