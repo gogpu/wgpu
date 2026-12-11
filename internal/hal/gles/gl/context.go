@@ -132,6 +132,7 @@ type Context struct {
 	glPolygonOffset          uintptr
 	glPolygonOffsetClamp     uintptr
 	glSampleMaski            uintptr
+	glPrimitiveRestartIndex  uintptr
 	glBlendColor             uintptr
 
 	// Depth/Stencil
@@ -349,6 +350,7 @@ func (c *Context) Load(getProcAddr ProcAddressFunc) error {
 	// Core in GL 4.6; EXT_polygon_offset_clamp before that and on ES.
 	c.glPolygonOffsetClamp = firstProcAddr(getProcAddr, "glPolygonOffsetClamp", "glPolygonOffsetClampEXT")
 	c.glSampleMaski = getProcAddr("glSampleMaski")
+	c.glPrimitiveRestartIndex = getProcAddr("glPrimitiveRestartIndex")
 	c.glBlendColor = getProcAddr("glBlendColor")
 
 	// Depth/Stencil
@@ -1347,6 +1349,15 @@ func (c *Context) PolygonOffsetClamp(factor, units, clamp float32) {
 
 // SupportsSampleMask reports whether glSampleMaski exists (GL 3.2+, ES 3.1+).
 func (c *Context) SupportsSampleMask() bool { return c.glSampleMaski != 0 }
+
+// PrimitiveRestartIndex sets the index GL_PRIMITIVE_RESTART restarts at
+// (desktop GL 3.1). No-op if not supported.
+func (c *Context) PrimitiveRestartIndex(index uint32) {
+	if c.glPrimitiveRestartIndex == 0 {
+		return
+	}
+	syscall.SyscallN(c.glPrimitiveRestartIndex, uintptr(index))
+}
 
 // SampleMaski sets one word of the sample mask. No-op if not supported.
 func (c *Context) SampleMaski(maskNumber, mask uint32) {

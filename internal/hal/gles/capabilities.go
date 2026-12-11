@@ -517,6 +517,33 @@ func getGLInt(glCtx *gl.Context, pname uint32, fallback int32) int32 {
 
 // glVersionAtLeast returns true if the GL version is >= (reqMajor, reqMinor)
 // for ES or (reqFullMajor, reqFullMinor) for desktop GL.
+// pipelineStateCaps says which pipeline state enums the context accepts.
+// glEnable or glDisable of one it does not have raises GL_INVALID_ENUM, which
+// Submit logs after every command, so SetPipelineStateCommand touches only
+// these.
+type pipelineStateCaps struct {
+	// fixedIndexRestart: GL_PRIMITIVE_RESTART_FIXED_INDEX (ES 3.0, GL 4.3,
+	// GL_ARB_ES3_compatibility). Without it desktop GL restarts with
+	// GL_PRIMITIVE_RESTART and glPrimitiveRestartIndex (GL 3.1).
+	fixedIndexRestart bool
+	// depthClamp: GL_DEPTH_CLAMP (core since desktop GL 3.2,
+	// GL_EXT_depth_clamp on ES).
+	depthClamp bool
+	// sampleMask: GL_SAMPLE_MASK and glSampleMaski (GL 3.2, ES 3.1). An ES
+	// 3.0 driver may still return the glSampleMaski pointer.
+	sampleMask bool
+}
+
+// queryPipelineStateCaps returns the pipeline state enums of a context.
+func queryPipelineStateCaps(exts map[string]bool, glMajor, glMinor int, isES bool) pipelineStateCaps {
+	return pipelineStateCaps{
+		fixedIndexRestart: glVersionAtLeast(glMajor, glMinor, isES, [2]int{3, 0}, [2]int{4, 3}) ||
+			(!isES && hasExtension(exts, "GL_ARB_ES3_compatibility")),
+		depthClamp: !isES || hasExtension(exts, "GL_EXT_depth_clamp"),
+		sampleMask: glVersionAtLeast(glMajor, glMinor, isES, [2]int{3, 1}, [2]int{3, 2}),
+	}
+}
+
 func glVersionAtLeast(glMajor, glMinor int, isES bool, reqES, reqFull [2]int) bool {
 	if isES {
 		return glMajor > reqES[0] || (glMajor == reqES[0] && glMinor >= reqES[1])

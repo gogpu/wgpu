@@ -103,6 +103,7 @@ func (a *Adapter) open() (hal.OpenDevice, error) {
 		cubeArrays:          a.caps.DownlevelFlags.Contains(gputypes.DownlevelFlagsCubeArrayTextures),
 		independentBlend:    a.caps.DownlevelFlags.Contains(gputypes.DownlevelFlagsIndependentBlend),
 		depthBiasClamp:      a.caps.DownlevelFlags.Contains(gputypes.DownlevelFlagsDepthBiasClamp),
+		stateCaps:           queryPipelineStateCaps(a.caps.Extensions, a.caps.GLMajor, a.caps.GLMinor, a.caps.IsES),
 		depthBiasUnitScale:  measureDepthBiasUnitScale(glCtx, a.caps.IsES, a.caps.GLMajor, a.caps.GLMinor, a.renderer),
 		depthStencilTextureMode: glVersionAtLeast(a.caps.GLMajor, a.caps.GLMinor, a.caps.IsES,
 			[2]int{3, 1}, [2]int{4, 3}),

@@ -50,6 +50,8 @@ type CommandEncoder struct {
 	// maxColorAttachments is Device.maxColorAttachments.
 	maxColorAttachments uint32
 	samplers            samplerState
+	// isES is Device.isES: GL_FRAMEBUFFER_SRGB does not exist on ES.
+	isES bool
 }
 
 // BeginEncoding begins command recording.
@@ -221,6 +223,7 @@ func (e *CommandEncoder) CopyTextureToTexture(src, dst hal.Texture, regions []ha
 			copySize:  [3]uint32{region.Size.Width, region.Size.Height, region.Size.DepthOrArrayLayers},
 			srcMip:    region.SrcBase.MipLevel,
 			dstMip:    region.DstBase.MipLevel,
+			isES:      e.isES,
 		})
 	}
 }
@@ -667,6 +670,7 @@ func (e *RenderPassEncoder) SetPipeline(pipeline hal.RenderPipeline) {
 			indexedBlend: p.independentBlend,
 			biasClamp:    p.depthBiasClamp,
 			biasUnit:     p.depthBiasUnit,
+			caps:         p.stateCaps,
 		},
 	)
 	e.encoder.setPipelineSamplers(&p.samplerBindMap)
@@ -878,6 +882,13 @@ func (e *RenderPassEncoder) topology() gputypes.PrimitiveTopology {
 	return e.pipeline.primitiveTopology
 }
 
+// needsRestartIndex reports whether an indexed draw with the current
+// pipeline sets GL_PRIMITIVE_RESTART's index (setRestartIndex): a strip on
+// a context without GL_PRIMITIVE_RESTART_FIXED_INDEX.
+func (e *RenderPassEncoder) needsRestartIndex() bool {
+	return e.pipeline != nil && !e.pipeline.stateCaps.fixedIndexRestart && isStripTopology(e.pipeline.primitiveTopology)
+}
+
 // Draw draws primitives.
 func (e *RenderPassEncoder) Draw(args gputypes.DrawArgs) {
 	e.prepareDraw(args.FirstInstance)
@@ -906,6 +917,7 @@ func (e *RenderPassEncoder) DrawIndexed(args gputypes.DrawIndexedArgs) {
 		topology:              e.topology(),
 		fullInstancing:        e.encoder.fullInstancing,
 		firstInstanceLocation: e.firstInstanceLocation(),
+		restartIndex:          e.needsRestartIndex(),
 	})
 }
 
@@ -949,6 +961,7 @@ func (e *RenderPassEncoder) DrawIndexedIndirect(buffer hal.Buffer, offset uint64
 		indexFormat:           e.indexFormat,
 		topology:              e.topology(),
 		firstInstanceLocation: e.firstInstanceLocation(),
+		restartIndex:          e.needsRestartIndex(),
 	}
 	if e.indexBuffer != nil && e.indexOffset != 0 {
 		cmd.indexBuffer = e.indexBuffer.id
@@ -1056,9 +1069,11 @@ type ClearBufferCommand struct {
 	size   uint64
 }
 
-// Execute zeroes the range with glBufferSubData: glClearBufferSubData needs
-// GL 4.3 and does not exist on OpenGL ES. The command used to do nothing, so
-// a cleared buffer kept its contents.
+// Execute zeroes the range with glBufferSubData, as Rust wgpu-hal does:
+// glClearBufferSubData needs desktop GL 4.3 and does not exist on OpenGL ES
+// (ES's glClearBuffer{iv,uiv,fv,fi} clear framebuffer attachments, not
+// buffer objects). The command used to do nothing, so a cleared buffer kept
+// its contents.
 func (c *ClearBufferCommand) Execute(ctx *gl.Context) {
 	if c.buffer == nil || c.buffer.id == 0 || c.size == 0 ||
 		c.offset > c.buffer.size || c.size > c.buffer.size-c.offset {
@@ -1490,6 +1505,7 @@ type SetPipelineStateCommand struct {
 	indexedBlend bool    // the context has the per-draw-buffer blend calls
 	biasClamp    bool    // the context has glPolygonOffsetClamp
 	biasUnit     float32 // glPolygonOffset units per WebGPU depth bias unit; 0 reads as 1
+	caps         pipelineStateCaps
 }
 
 func (c *SetPipelineStateCommand) Execute(ctx *gl.Context) {
@@ -1536,19 +1552,45 @@ func (c *SetPipelineStateCommand) Execute(ctx *gl.Context) {
 // the pipeline and never applied.
 func (c *SetPipelineStateCommand) applyPrimitiveState(ctx *gl.Context) {
 	// WebGPU restarts a strip at the index of all ones, and only a strip.
-	// GL_PRIMITIVE_RESTART_FIXED_INDEX is that rule (GL 4.3, ES 3.0).
-	switch c.topology {
-	case gputypes.PrimitiveTopologyLineStrip, gputypes.PrimitiveTopologyTriangleStrip:
-		ctx.Enable(gl.PRIMITIVE_RESTART_FIXED_INDEX)
-	default:
-		ctx.Disable(gl.PRIMITIVE_RESTART_FIXED_INDEX)
+	// GL_PRIMITIVE_RESTART_FIXED_INDEX is that rule (GL 4.3, ES 3.0). Desktop
+	// GL without it has GL_PRIMITIVE_RESTART (GL 3.1, which every context the
+	// adapter accepts has), whose index the indexed draws set for their
+	// index format (setRestartIndex).
+	restart := uint32(gl.PRIMITIVE_RESTART_FIXED_INDEX)
+	if !c.caps.fixedIndexRestart {
+		restart = gl.PRIMITIVE_RESTART
+	}
+	if isStripTopology(c.topology) {
+		ctx.Enable(restart)
+	} else {
+		ctx.Disable(restart)
 	}
 	// unclippedDepth needs FeatureDepthClipControl, which the adapter offers
-	// with GL_ARB_depth_clamp or GL_EXT_depth_clamp.
-	if c.unclipped {
+	// with GL_ARB_depth_clamp or GL_EXT_depth_clamp. GL_DEPTH_CLAMP is not an
+	// ES enum without the extension.
+	switch {
+	case !c.caps.depthClamp:
+	case c.unclipped:
 		ctx.Enable(gl.DEPTH_CLAMP)
-	} else {
+	default:
 		ctx.Disable(gl.DEPTH_CLAMP)
+	}
+}
+
+// isStripTopology reports whether topology is a strip, which WebGPU
+// restarts at the index of all ones.
+func isStripTopology(topology gputypes.PrimitiveTopology) bool {
+	return topology == gputypes.PrimitiveTopologyLineStrip || topology == gputypes.PrimitiveTopologyTriangleStrip
+}
+
+// setRestartIndex sets GL_PRIMITIVE_RESTART's index to all ones of the
+// index format, for an indexed strip draw on a context without
+// GL_PRIMITIVE_RESTART_FIXED_INDEX.
+func setRestartIndex(ctx *gl.Context, format gputypes.IndexFormat) {
+	if format == gputypes.IndexFormatUint32 {
+		ctx.PrimitiveRestartIndex(0xFFFFFFFF)
+	} else {
+		ctx.PrimitiveRestartIndex(0xFFFF)
 	}
 }
 
@@ -1559,7 +1601,7 @@ func (c *SetPipelineStateCommand) applyMultisampleState(ctx *gl.Context) {
 	} else {
 		ctx.Disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
 	}
-	if !ctx.SupportsSampleMask() {
+	if !c.caps.sampleMask || !ctx.SupportsSampleMask() {
 		return
 	}
 	// A mask of 0 is the unset default, all samples, as the Vulkan backend
@@ -2127,9 +2169,13 @@ type DrawIndexedCommand struct {
 	topology                  gputypes.PrimitiveTopology
 	fullInstancing            bool
 	firstInstanceLocation     int32
+	restartIndex              bool // set GL_PRIMITIVE_RESTART's index first (setRestartIndex)
 }
 
 func (c *DrawIndexedCommand) Execute(ctx *gl.Context) {
+	if c.restartIndex {
+		setRestartIndex(ctx, c.indexFormat)
+	}
 	indexType, indexSize := indexTypeAndSize(c.indexFormat)
 	offset := uintptr(c.indexOffset + uint64(c.firstIndex)*indexSize)
 	mode := primitiveTopologyToGL(c.topology)
@@ -2192,6 +2238,7 @@ type DrawIndexedIndirectCommand struct {
 	indexFormat           gputypes.IndexFormat
 	topology              gputypes.PrimitiveTopology
 	firstInstanceLocation int32
+	restartIndex          bool // set GL_PRIMITIVE_RESTART's index first (setRestartIndex)
 
 	// indexBuffer, indexOffset and indexBufferSize describe the bound index
 	// buffer when its SetIndexBuffer offset is nonzero; zero otherwise.
@@ -2211,6 +2258,9 @@ func (c *DrawIndexedIndirectCommand) Execute(ctx *gl.Context) {
 			// The driver keeps the copy alive until the draws that read it finish.
 			ctx.DeleteBuffers(shifted)
 		}()
+	}
+	if c.restartIndex {
+		setRestartIndex(ctx, c.indexFormat)
 	}
 	mode := primitiveTopologyToGL(c.topology)
 	indexType, _ := indexTypeAndSize(c.indexFormat)
@@ -2675,6 +2725,7 @@ type CopyTextureToTextureCommand struct {
 	copySize  [3]uint32 // width, height, depthOrArrayLayers
 	srcMip    uint32
 	dstMip    uint32
+	isES      bool // GL_FRAMEBUFFER_SRGB does not exist on ES
 }
 
 func (c *CopyTextureToTextureCommand) Execute(ctx *gl.Context) {
@@ -2710,9 +2761,12 @@ func (c *CopyTextureToTextureCommand) Execute(ctx *gl.Context) {
 	// glCopyTexSubImage2D take neither a layered texture nor a layer, so the
 	// copy was dropped. Each layer is blitted between framebuffers that have
 	// it attached. The blit must copy texels as they are, so sRGB conversion
-	// is off while it runs, and the scissor does not clip it.
+	// is off while it runs, and the scissor does not clip it. ES has no
+	// GL_FRAMEBUFFER_SRGB to read or switch.
 	var srgb int32
-	ctx.GetIntegerv(gl.FRAMEBUFFER_SRGB, &srgb)
+	if !c.isES {
+		ctx.GetIntegerv(gl.FRAMEBUFFER_SRGB, &srgb)
+	}
 	if srgb != 0 {
 		ctx.Disable(gl.FRAMEBUFFER_SRGB)
 		defer ctx.Enable(gl.FRAMEBUFFER_SRGB)

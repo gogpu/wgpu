@@ -54,6 +54,9 @@ type Device struct {
 	independentBlend bool
 	depthBiasClamp   bool
 
+	// stateCaps is the pipeline state the context accepts.
+	stateCaps pipelineStateCaps
+
 	// depthBiasUnitScale turns a WebGPU depth bias into the driver's
 	// glPolygonOffset units (measureDepthBiasUnitScale).
 	depthBiasUnitScale float32
@@ -638,6 +641,7 @@ func (d *Device) CreateRenderPipeline(desc *RenderPipelineDescriptor) (hal.Rende
 		independentBlend:  d.independentBlend,
 		depthBiasClamp:    d.depthBiasClamp,
 		depthBiasUnit:     d.depthBiasUnitScale,
+		stateCaps:         d.stateCaps,
 		colorTargets:      colorTargets,
 		vertexBuffers:     desc.Vertex.Buffers,
 		// -1 when the vertex shader reads no instance_index or uses
@@ -828,6 +832,7 @@ func (d *Device) CreateCommandEncoder(_ *CommandEncoderDescriptor) (hal.CommandE
 		fullInstancing:          d.fullInstancing,
 		depthStencilTextureMode: d.depthStencilTextureMode,
 		maxColorAttachments:     d.maxColorAttachments,
+		isES:                    d.isES,
 	}, nil
 }
 

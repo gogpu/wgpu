@@ -51,6 +51,7 @@ const (
 	SAMPLE_ALPHA_TO_COVERAGE      = 0x809E
 	SAMPLE_MASK                   = 0x8E51
 	PRIMITIVE_RESTART_FIXED_INDEX = 0x8D69
+	PRIMITIVE_RESTART             = 0x8F9D // GL 3.1, with glPrimitiveRestartIndex
 	DEPTH_CLAMP                   = 0x864F
 	TEXTURE_CUBE_MAP_SEAMLESS     = 0x884F
 

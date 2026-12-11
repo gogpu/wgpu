@@ -387,10 +387,11 @@ type RenderPipeline struct {
 	frontFace         gputypes.FrontFace
 	depthStencil      *hal.DepthStencilState
 	multisample       gputypes.MultisampleState
-	unclippedDepth    bool    // Primitive.UnclippedDepth: GL_DEPTH_CLAMP
-	independentBlend  bool    // the device's DownlevelFlagsIndependentBlend
-	depthBiasClamp    bool    // the device's DownlevelFlagsDepthBiasClamp
-	depthBiasUnit     float32 // the device's depthBiasUnitScale; 0 reads as 1
+	unclippedDepth    bool              // Primitive.UnclippedDepth: GL_DEPTH_CLAMP
+	independentBlend  bool              // the device's DownlevelFlagsIndependentBlend
+	depthBiasClamp    bool              // the device's DownlevelFlagsDepthBiasClamp
+	depthBiasUnit     float32           // the device's depthBiasUnitScale; 0 reads as 1
+	stateCaps         pipelineStateCaps // the device's stateCaps
 
 	// Per-target blend and write mask state for MRT.
 	// Matches Rust wgpu-hal GLES RenderPipeline.color_targets (mod.rs:798).
