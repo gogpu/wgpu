@@ -6,7 +6,6 @@
 package allbackends_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -16,21 +15,6 @@ import (
 const confMSAAShader = confShader + `
 @fragment fn fs_alpha0() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 1.0, 1.0, 0.0); }
 `
-
-// confSkipSoftware skips a case the software backend does not implement yet.
-// The gap is the software backend's own; these tests cover the GL fix.
-func confSkipSoftware(t *testing.T, gap string) {
-	t.Helper()
-	if strings.Contains(t.Name(), "/software") {
-		t.Skip("the software backend " + gap)
-	}
-}
-
-func confSkipSoftwareMSAA(t *testing.T) {
-	if strings.Contains(t.Name(), "/software") {
-		t.Skip("the software backend has no MSAA")
-	}
-}
 
 func confMSAA(mask uint32, a2c bool) func(d *wgpu.RenderPipelineDescriptor) {
 	return func(d *wgpu.RenderPipelineDescriptor) {
@@ -44,7 +28,6 @@ var confGrey = gputypes.Color{R: 0.2, G: 0.2, B: 0.2, A: 1}
 // resolveTarget is resolved at the end of the pass.
 func TestConformanceMSAAResolveSecondTarget(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
-		confSkipSoftwareMSAA(t)
 		ms := confTexDesc{samples: 4, usage: wgpu.TextureUsageRenderAttachment}
 		m0, m1 := confTexture(t, device, ms), confTexture(t, device, ms)
 		r0, r1 := confTexture(t, device, confTexDesc{}), confTexture(t, device, confTexDesc{})
@@ -73,7 +56,6 @@ func TestConformanceMSAAResolveSecondTarget(t *testing.T) {
 // and array layer the resolve writes.
 func TestConformanceMSAAResolveIntoMip(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
-		confSkipSoftwareMSAA(t)
 		resolveInto := func(t *testing.T, resolve *wgpu.Texture, view *wgpu.TextureView, size uint32) {
 			msaa := confTexture(t, device, confTexDesc{w: size, h: size, samples: 4, usage: wgpu.TextureUsageRenderAttachment})
 			p := confPipeline(t, device, confShader, "vs_full", "fs_white", 1, confMSAA(0xFFFFFFFF, false))
@@ -147,7 +129,6 @@ func confMSAADraw(t *testing.T, device *wgpu.Device, fs string, mask uint32, a2c
 // fragment writes: with one of four samples the resolve is a quarter white.
 func TestConformanceSampleMask(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
-		confSkipSoftwareMSAA(t)
 		for _, tc := range []struct {
 			mask uint32
 			want byte
@@ -164,7 +145,6 @@ func TestConformanceSampleMask(t *testing.T) {
 // covers no sample, so the target keeps its clear value.
 func TestConformanceAlphaToCoverage(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
-		confSkipSoftwareMSAA(t)
 		if got := confMSAADraw(t, device, "fs_alpha0", 0xFFFFFFFF, false); !confNear(got, [4]byte{255, 255, 255, 0}, 2) {
 			t.Errorf("without alpha to coverage: %v, want [255 255 255 0]", got)
 		}

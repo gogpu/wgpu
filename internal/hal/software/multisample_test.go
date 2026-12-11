@@ -197,8 +197,8 @@ func TestASampleMaskKeepsOnlyTheSamplesItNames(t *testing.T) {
 }
 
 // TestWhatTheBackendDoesNotMultisampleIsRefused creates a 4-sample depth
-// texture, a pipeline enabling alpha to coverage and a bind group of a
-// 4-sample texture: each must fail, naming what is not multisampled.
+// texture and a bind group of a 4-sample texture: each must fail, naming
+// what is not multisampled.
 func TestWhatTheBackendDoesNotMultisampleIsRefused(t *testing.T) {
 	dev, _, cleanup := createSoftwareDevice(t)
 	defer cleanup()
@@ -209,22 +209,6 @@ func TestWhatTheBackendDoesNotMultisampleIsRefused(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "depth") {
 		t.Errorf("a 4-sample Depth24Plus texture answered %v, want an error naming depth", err)
-	}
-
-	module, err := dev.CreateShaderModule(&hal.ShaderModuleDescriptor{Source: hal.ShaderSource{WGSL: multisampleFullscreenWGSL}})
-	if err != nil {
-		t.Fatalf("CreateShaderModule: %v", err)
-	}
-	_, err = dev.CreateRenderPipeline(&hal.RenderPipelineDescriptor{
-		Vertex:      hal.VertexState{Module: module, EntryPoint: "vs_main"},
-		Primitive:   gputypes.PrimitiveState{Topology: gputypes.PrimitiveTopologyTriangleList},
-		Multisample: gputypes.MultisampleState{Count: 4, AlphaToCoverageEnabled: true},
-		Fragment: &hal.FragmentState{Module: module, EntryPoint: "fs_main", Targets: []gputypes.ColorTargetState{
-			{Format: gputypes.TextureFormatRGBA8Unorm, WriteMask: gputypes.ColorWriteMaskAll},
-		}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "alpha to coverage") {
-		t.Errorf("a pipeline enabling alpha to coverage answered %v, want an error naming alpha to coverage", err)
 	}
 
 	multisampled, err := dev.CreateTexture(&hal.TextureDescriptor{

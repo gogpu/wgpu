@@ -14,16 +14,25 @@ import "math"
 
 // InterfaceValue returns the value of interface variable varID from its
 // lanes, by the variable's type. Lanes past the type's components are
-// ignored; missing lanes are zero. A variable without a 32-bit scalar or
-// vector type takes up to four float lanes.
+// ignored; missing lanes take the components of (0, 0, 0, 1), as a vertex
+// attribute with fewer components than its shader input does in WebGPU. A
+// variable without a 32-bit scalar or vector type takes up to four float
+// lanes.
 func (m *Module) InterfaceValue(varID uint32, lanes []float32) Value {
 	s := m.varShape(varID)
 	if s == 0 {
 		s = shapeOf(kindFloat, max(min(len(lanes), 4), 1))
 	}
 	var w [4]uint32
-	for i := range min(s.lanes(), len(lanes)) {
+	n := min(s.lanes(), len(lanes))
+	for i := range n {
 		w[i] = math.Float32bits(lanes[i])
+	}
+	if n < 4 && s.lanes() == 4 {
+		w[3] = 1
+		if s.kind() == kindFloat {
+			w[3] = math.Float32bits(1)
+		}
 	}
 	return wordsValue(s, w)
 }
@@ -79,3 +88,6 @@ func (m *Module) varShape(varID uint32) shape {
 	}
 	return m.typeShape(ptr.ElemType)
 }
+
+// HalfToFloat32 converts the bits of an IEEE 754 binary16 value to float32.
+func HalfToFloat32(h uint16) float32 { return float16bitsToFloat32(h) }

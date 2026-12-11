@@ -24,7 +24,6 @@ var (
 // depth16unorm). A triangle at z = 0.5 with depthBias 16384 must write 0.75.
 func TestConformanceDepthBias(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
-		confSkipSoftware(t, "ignores depth bias")
 		for _, tc := range []struct {
 			name  string
 			bias  int32
@@ -136,7 +135,6 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // 0xFFFF (uint16) or 0xFFFFFFFF (uint32) restarts the primitive.
 func TestConformancePrimitiveRestart(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
-		confSkipSoftware(t, "ignores primitive restart")
 		for _, format := range []gputypes.IndexFormat{gputypes.IndexFormatUint16, gputypes.IndexFormatUint32} {
 			name := "uint16"
 			if format == gputypes.IndexFormatUint32 {
@@ -203,7 +201,6 @@ func TestConformanceMRTPerTargetState(t *testing.T) {
 			return confRead(t, device, ta, 0, 0, confSize, confSize), confRead(t, device, tb, 0, 0, confSize, confSize)
 		}
 		t.Run("writeMask", func(t *testing.T) {
-			confSkipSoftware(t, "applies target 0's write mask to every target")
 			a, b := run(t, func(d *wgpu.RenderPipelineDescriptor) {
 				d.Fragment.Targets[1].WriteMask = gputypes.ColorWriteMaskRed
 			})
@@ -211,7 +208,6 @@ func TestConformanceMRTPerTargetState(t *testing.T) {
 			confExpect(t, "target 1 (mask red)", b, confSize, 10, 10, [4]byte{255, 51, 51, 255})
 		})
 		t.Run("writeMask-first", func(t *testing.T) {
-			confSkipSoftware(t, "applies target 0's write mask to every target")
 			a, b := run(t, func(d *wgpu.RenderPipelineDescriptor) {
 				d.Fragment.Targets[0].WriteMask = gputypes.ColorWriteMaskRed
 			})
