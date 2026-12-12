@@ -22,6 +22,7 @@ package encoder
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/core"
@@ -151,15 +152,26 @@ func (b *Binder) updateRebindStart(index uint32) {
 // SetGroup records the bind group set at index with a copy of its dynamic
 // offsets. The backend gets it at the next Flush. Matches Rust wgpu-core's
 // Binder::assign_group.
-func (b *Binder) SetGroup(index uint32, group *resource.BindGroup, offsets []uint32) {
+//
+// Setting the group and offsets the slot already holds changes nothing, so
+// the slot's backend binding is not made stale and SetGroup reports false;
+// otherwise it reports true. A renderer that sets the same groups before every
+// draw then binds them to the backend once, as Rust wgpu-core gets from its
+// BindGroupStateChange check. A group with different offsets, or one set
+// after reset, counts as a change.
+func (b *Binder) SetGroup(index uint32, group *resource.BindGroup, offsets []uint32) bool {
 	if index >= core.MaxBindGroups {
-		return
+		return false
+	}
+	payload := &b.payloads[index]
+	if payload.group == group && b.assigned[index] == group.Layout() && slices.Equal(payload.dynamicOffsets, offsets) {
+		return false
 	}
 	b.assign(index, group.Layout())
 	b.assignBindGroup(index, group)
-	payload := &b.payloads[index]
 	payload.group = group
 	payload.dynamicOffsets = append(payload.dynamicOffsets[:0], offsets...)
+	return true
 }
 
 // isValid reports whether slot i holds a group compatible with the layout

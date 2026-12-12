@@ -171,3 +171,46 @@ func TestBinderBindValidRestores(t *testing.T) {
 		t.Error("activeGroup(1) is nil, want the group set at 1")
 	}
 }
+
+// TestBinderSetGroupUnchanged checks that setting the group and offsets a
+// slot already holds leaves the slot's backend binding current, while new
+// offsets, another group, or a set after reset rebind it.
+func TestBinderSetGroupUnchanged(t *testing.T) {
+	l := rebindLayout(true)
+	g, other := rebindGroup(l), rebindGroup(l)
+	var b Binder
+	pass := &recordingBindPass{}
+	b.UpdateExpectations([]*resource.BindGroupLayout{l})
+
+	if !b.SetGroup(0, g, []uint32{256}) {
+		t.Error("first SetGroup reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "first set", pass, 0)
+
+	if b.SetGroup(0, g, []uint32{256}) {
+		t.Error("SetGroup of the same group and offsets reported a change")
+	}
+	b.Flush(pass)
+	expectBound(t, "same group and offsets", pass)
+
+	if !b.SetGroup(0, g, []uint32{512}) {
+		t.Error("SetGroup with new offsets reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "new offsets", pass, 0)
+
+	if !b.SetGroup(0, other, []uint32{512}) {
+		t.Error("SetGroup of another group reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "another group", pass, 0)
+
+	b.reset()
+	b.UpdateExpectations([]*resource.BindGroupLayout{l})
+	if !b.SetGroup(0, other, []uint32{512}) {
+		t.Error("SetGroup after reset reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "after reset", pass, 0)
+}
