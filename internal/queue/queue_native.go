@@ -5,6 +5,7 @@ package queue
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -58,6 +59,13 @@ type Queue struct {
 	// happens in postSubmit with the ACTUAL submission index (not the stale
 	// lastSubmissionIndex); a failed HAL submit releases them at once.
 	transits []transitRecording
+
+	// submitList is the HAL command buffer list assembleSubmission fills,
+	// kept between Submits so each one does not allocate a new list. Only
+	// submitLocked uses it, with mu held. No HAL Submit keeps the list past
+	// the call, and its entries are cleared after each use so a spent list
+	// does not pin command buffers.
+	submitList []hal.CommandBuffer
 }
 
 // transitRecording is one barrier command buffer and the pooled encoder that
@@ -196,6 +204,7 @@ func (q *Queue) submitLocked(commandBuffers []*encoder.CommandBuffer) (uint64, e
 	}
 
 	subIdx, err := q.hal.Submit(allBuffers)
+	q.recycleSubmitList(allBuffers)
 	if err != nil {
 		// The device tracker already holds the usages these command buffers
 		// would have left, and their barriers are dropped with the transits.
@@ -821,8 +830,11 @@ func validateSubmitTexture(tex *resource.Texture, index int) error {
 // "(wgpu internal) Transit" pass with insert_barriers_from_device_tracker,
 // close_and_push_front (queue.rs:1637-1674); pending writes inserted at
 // index 0 (queue.rs:1909-1912).
+//
+// The list is q.submitList, reused across Submits: the caller hands it back
+// with recycleSubmitList once the HAL submit returns.
 func (q *Queue) assembleSubmission(pendingCmdBuf hal.CommandBuffer, commandBuffers []*encoder.CommandBuffer) ([]hal.CommandBuffer, error) {
-	allBuffers := make([]hal.CommandBuffer, 0, 1+2*len(commandBuffers))
+	allBuffers := slices.Grow(q.submitList[:0], 1+2*len(commandBuffers))
 	if pendingCmdBuf != nil {
 		allBuffers = append(allBuffers, pendingCmdBuf)
 	}
@@ -830,6 +842,7 @@ func (q *Queue) assembleSubmission(pendingCmdBuf hal.CommandBuffer, commandBuffe
 		transit, err := q.injectBarriers(commandBuffers[i : i+1])
 		if err != nil {
 			q.releaseTransits()
+			q.recycleSubmitList(allBuffers)
 			return nil, fmt.Errorf("wgpu: submit barrier injection: %w", err)
 		}
 		if transit != nil {
@@ -838,6 +851,15 @@ func (q *Queue) assembleSubmission(pendingCmdBuf hal.CommandBuffer, commandBuffe
 		allBuffers = append(allBuffers, cb.HALBufferList()...)
 	}
 	return allBuffers, nil
+}
+
+// recycleSubmitList clears a list assembleSubmission returned and keeps its
+// backing array for the next Submit. The HAL submit has returned by then and
+// no backend keeps the list, so only the command buffer references need
+// dropping.
+func (q *Queue) recycleSubmitList(list []hal.CommandBuffer) {
+	clear(list)
+	q.submitList = list[:0]
 }
 
 // releaseTransits returns the transit encoders of a Submit that never reached
