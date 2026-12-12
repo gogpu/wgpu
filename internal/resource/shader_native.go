@@ -44,7 +44,8 @@ type ShaderModule struct {
 	// bindingSizes caches BindingSizes per entry point of irModule, which
 	// never changes after creation (naga's backends and ProcessOverrides do
 	// not modify their input). A pointer, like irInfo, so ShaderModule stays
-	// comparable; nil exactly when irModule is.
+	// comparable; nil exactly when irModule is, with one element per entry
+	// point of irInfo.
 	bindingSizes *[]entryPointBindingSizes
 }
 
@@ -250,9 +251,8 @@ func (m *ShaderModule) BindingSizes(stage ir.ShaderStage, entryPoint string) map
 	if i < 0 || i >= len(m.irInfo.EntryPoints) {
 		return nil
 	}
-	if m.bindingSizes == nil || i >= len(*m.bindingSizes) {
-		return extractShaderBindingSizes(m.irModule, m.irInfo.EntryPoints[i].GlobalUses)
-	}
+	// NewShaderModule, the only way to set irModule, sizes the cache to
+	// irInfo's entry points, and neither changes afterwards.
 	cached := &(*m.bindingSizes)[i]
 	cached.once.Do(func() {
 		cached.sizes = extractShaderBindingSizes(m.irModule, m.irInfo.EntryPoints[i].GlobalUses)
