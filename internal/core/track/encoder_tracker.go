@@ -80,7 +80,16 @@ func (t *EncoderTextureTracker) SetFromScope(scope *TextureUsageScope) []Texture
 	if scope == nil {
 		return nil
 	}
-	var transitions textureTransitionList
+	return t.AppendFromScope(nil, scope)
+}
+
+// AppendFromScope is SetFromScope appending the transitions to pending, so
+// a caller that applies a scope per dispatch can reuse one list.
+func (t *EncoderTextureTracker) AppendFromScope(pending []TexturePendingTransition, scope *TextureUsageScope) []TexturePendingTransition {
+	if scope == nil {
+		return pending
+	}
+	transitions := textureTransitionList(pending)
 	for _, index := range scope.sortedUsed() {
 		source := &scope.states[index]
 		start, end := t.own(index)
@@ -237,7 +246,15 @@ func (t *EncoderBufferTracker) SetFromScope(scope *BufferUsageScope) []PendingTr
 	if scope == nil {
 		return nil
 	}
-	var transitions []PendingTransition
+	return t.AppendFromScope(nil, scope)
+}
+
+// AppendFromScope is SetFromScope appending the transitions to transitions,
+// so a caller that applies a scope per dispatch can reuse one list.
+func (t *EncoderBufferTracker) AppendFromScope(transitions []PendingTransition, scope *BufferUsageScope) []PendingTransition {
+	if scope == nil {
+		return transitions
+	}
 	for _, index := range scope.sortedUsed() {
 		if transition, ok := t.SetSingle(index, scope.states[index].usage); ok {
 			transitions = append(transitions, transition)
