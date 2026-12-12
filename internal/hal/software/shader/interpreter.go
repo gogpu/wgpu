@@ -608,17 +608,13 @@ func (interp *interpreter) readValueFromBuffer(data []byte, offset uint32, ti *T
 
 	case TypeStruct:
 		members := make([]Value, len(ti.MemberIDs))
-		// For each struct member, look up its type and use MemberDecorate Offset.
-		structTypeID := m.typeID(ti)
-		for i, memberTypeID := range ti.MemberIDs {
-			memberType := m.Types[memberTypeID]
-			if memberType == nil {
+		// Each member at its MemberDecorate Offset.
+		for i, ml := range m.structMembers(ti) {
+			if ml.typ == nil {
 				members[i] = ValUint(0)
 				continue
 			}
-			memberOffset := m.GetMemberOffset(structTypeID, uint32(i))
-			members[i] = interp.readValueFromBuffer(data, offset+memberOffset, memberType,
-				m.memberMatrixStride(structTypeID, uint32(i)))
+			members[i] = interp.readValueFromBuffer(data, offset+ml.offset, ml.typ, ml.matStride)
 		}
 		return ValArray(members)
 
@@ -692,14 +688,11 @@ func (interp *interpreter) writeCompositeToBuffer(data []byte, offset uint32, el
 		}
 
 	case TypeStruct:
-		structTypeID := m.typeID(ti)
-		for i, memberTypeID := range ti.MemberIDs {
+		for i, ml := range m.structMembers(ti) {
 			if i >= len(elems) {
 				break
 			}
-			member := uint32(i)
-			interp.writeValueToBufferTyped(data, offset+m.GetMemberOffset(structTypeID, member), elems[i],
-				m.Types[memberTypeID], m.memberMatrixStride(structTypeID, member))
+			interp.writeValueToBufferTyped(data, offset+ml.offset, elems[i], ml.typ, ml.matStride)
 		}
 	}
 }
@@ -1820,13 +1813,17 @@ func (interp *interpreter) bufferAccessChain(bp *BufferPointer, indexes []uint32
 		switch currentType.Kind {
 		case TypeStruct:
 			// For struct members, use the MemberDecorate Offset if available.
-			structTypeID := m.typeID(currentType)
-			memberOffset := m.GetMemberOffset(structTypeID, idx)
-			offset += memberOffset
-			matStride = m.memberMatrixStride(structTypeID, idx)
-			if int(idx) < len(currentType.MemberIDs) {
-				currentType = m.Types[currentType.MemberIDs[idx]]
+			if members := m.structMembers(currentType); int(idx) < len(members) {
+				ml := members[idx]
+				offset += ml.offset
+				matStride = ml.matStride
+				currentType = ml.typ
 			} else {
+				// Past the last member: no type (and, in valid SPIR-V, no
+				// decorations).
+				structTypeID := m.typeID(currentType)
+				offset += m.GetMemberOffset(structTypeID, idx)
+				matStride = m.memberMatrixStride(structTypeID, idx)
 				currentType = nil
 			}
 
