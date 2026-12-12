@@ -64,3 +64,33 @@ func TestWriteTextureScratchDescriptors(t *testing.T) {
 		t.Errorf("WriteTexture allocated %v times per call, want 0", allocs)
 	}
 }
+
+// TestToHALIntoWithoutHALTexture checks the conversion of a destination that
+// has no HAL texture (none at all, or a released one): it answers nil and
+// leaves the caller's value untouched, so writeTextureLocked passes nil on to
+// the backend as the allocating conversion did.
+func TestToHALIntoWithoutHALTexture(t *testing.T) {
+	host, device := newTestHost(t, false)
+	released := newTestTrackedTexture(t, device, host, "released conversion target")
+	released.Release()
+
+	sentinel := hal.ImageCopyTexture{MipLevel: 7}
+	for _, tt := range []struct {
+		name string
+		dst  *ImageCopyTexture
+	}{
+		{name: "nil destination", dst: nil},
+		{name: "nil texture", dst: &ImageCopyTexture{}},
+		{name: "released texture", dst: &ImageCopyTexture{Texture: released, MipLevel: 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out := sentinel
+			if got := tt.dst.toHALInto(&out); got != nil {
+				t.Errorf("toHALInto = %+v, want nil", got)
+			}
+			if out != sentinel {
+				t.Errorf("toHALInto wrote %+v into the caller's value, want it untouched", out)
+			}
+		})
+	}
+}
