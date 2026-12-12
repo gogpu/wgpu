@@ -66,6 +66,14 @@ func (s *Snatchable[T]) Get(_ SnatchGuard) *T {
 // Note: The guard parameter is used for API clarity and to enforce
 // the pattern of acquiring exclusive lock before snatching.
 func (s *Snatchable[T]) Snatch(_ ExclusiveSnatchGuard) *T {
+	return s.take()
+}
+
+// take is Snatch for a value whose readers are all excluded by a lock of the
+// caller's other than the device's snatch lock (see
+// CoreCommandEncoder.TakeHALEncoder). The value's own fields stay guarded by
+// s.mu either way.
+func (s *Snatchable[T]) take() *T {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -346,11 +346,20 @@ func (d *Device) recordsTransitions() bool {
 //
 // Must be called after Finish() (encoder in Finished state). Returns nil if
 // the encoder has already been snatched or was never set.
+//
+// It takes e.mu, not the device's exclusive snatch guard: every reader of
+// e.raw (recordingLocked and its callers, DiscardHAL, BeginRenderPass,
+// Finish, OpenPass, CloseCB, CloseAndSwap, CloseAndPushFront, CloseIfOpen,
+// transitionRenderPassScopeLocked, FlushDispatch) holds e.mu for as long as
+// it uses the HAL encoder, so e.mu excludes them just as well, without
+// stalling every goroutine recording on the device on each Finish. Nothing
+// else snatches e.raw, and taking the HAL encoder calls into no HAL device,
+// so device destruction needs no exclusion from it.
 func (e *CoreCommandEncoder) TakeHALEncoder() hal.CommandEncoder {
-	guard := e.device.snatchLock.Write()
-	defer guard.Release()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	ptr := e.raw.Snatch(guard)
+	ptr := e.raw.take()
 	if ptr == nil {
 		return nil
 	}
