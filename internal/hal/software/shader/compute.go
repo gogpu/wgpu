@@ -103,25 +103,12 @@ func (m *Module) GetWorkgroupSize(entryPoint string) [3]uint32 {
 
 // initComputeBuiltins seeds compute shader built-in variables from the context.
 func (interp *interpreter) initComputeBuiltins() {
-	m := interp.module
 	ctx := interp.ctx
-
-	for _, varID := range interp.ep.InterfaceIDs {
-		vi, ok := m.Variables[varID]
-		if !ok {
-			continue
-		}
-		if vi.StorageClass != StorageClassInput {
-			continue
-		}
-
-		bi := m.GetBuiltIn(varID)
-		if bi < 0 {
-			continue
-		}
-
+	e := interp.module.entry(interp.ep)
+	for i := range e.inputs {
+		varID := e.inputs[i].id
 		var val Value
-		switch bi {
+		switch e.inputs[i].builtIn {
 		case BuiltInGlobalInvocationID:
 			val = uvec3ToValue(ctx.GlobalInvocationID)
 		case BuiltInLocalInvocationID:
