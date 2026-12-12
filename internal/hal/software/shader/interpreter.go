@@ -406,27 +406,19 @@ func (m *Module) release(interp *interpreter) {
 
 // initVariables sets up input, output, and function-local variables.
 func (interp *interpreter) initVariables(inputs map[uint32]Value) {
-	m := interp.module
-
-	for _, varID := range interp.ep.InterfaceIDs {
-		vi, ok := m.Variables[varID]
-		if !ok {
-			continue
+	e := interp.module.entry(interp.ep)
+	for i := range e.inputs {
+		in := &e.inputs[i]
+		// Seed from caller-provided inputs, zero without one.
+		val := inputs[in.id]
+		if val.IsNone() {
+			val = cloneValue(in.zero)
 		}
-
-		switch vi.StorageClass {
-		case StorageClassInput:
-			// Seed from caller-provided inputs.
-			val := inputs[varID]
-			if val.IsNone() {
-				// Default zero value based on pointee type.
-				val = zeroValueForVar(m, vi.TypeID)
-			}
-			interp.values[varID] = ValPointer(interp.allocPointer(val))
-
-		case StorageClassOutput:
-			interp.values[varID] = ValPointer(interp.allocPointer(zeroValueForVar(m, vi.TypeID)))
-		}
+		interp.values[in.id] = ValPointer(interp.allocPointer(val))
+	}
+	for i := range e.outputs {
+		out := &e.outputs[i]
+		interp.values[out.id] = ValPointer(interp.allocPointer(cloneValue(out.zero)))
 	}
 	interp.initPrivateVariables()
 }
