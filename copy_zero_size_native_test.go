@@ -30,6 +30,7 @@ type copyRecordingEncoder struct {
 	bufferToBufferRegions, bufferToTextureRegions                      int
 	textureToBufferRegions, textureToTextureRegions                    int
 	lastBufferToTexture, lastTextureToBuffer                           []hal.BufferTextureCopy
+	lastTextureToTexture                                               []hal.TextureCopy
 }
 
 func (e *copyRecordingEncoder) CopyBufferToBuffer(_, _ hal.Buffer, regions []hal.BufferCopy) {
@@ -52,6 +53,7 @@ func (e *copyRecordingEncoder) CopyTextureToBuffer(_ hal.Texture, _ hal.Buffer, 
 func (e *copyRecordingEncoder) CopyTextureToTexture(_, _ hal.Texture, regions []hal.TextureCopy) {
 	e.textureToTexture++
 	e.textureToTextureRegions += len(regions)
+	e.lastTextureToTexture = slices.Clone(regions) // the slice is the encoder's, valid only for the call
 }
 
 func newCopyRecordingDevice(t *testing.T) (*Device, *copyRecordingDevice) {

@@ -89,3 +89,101 @@ func TestCopyRegionsPerCall(t *testing.T) {
 		t.Fatalf("Finish: %v", err)
 	}
 }
+
+// TestCopyManyRegionsReachHALInOrder: a copy with more regions than the
+// public wrapper converts on the stack (copyRegionsOnStack) converts into a
+// new slice, and every region still reaches the backend, in order.
+func TestCopyManyRegionsReachHALInOrder(t *testing.T) {
+	t.Parallel()
+
+	const n = copyRegionsOnStack + 2
+	origin := func(i int) Origin3D { return Origin3D{X: uint32(i % 4), Y: uint32(i / 4)} }
+	checkOrigins := func(t *testing.T, what string, got []Origin3D) {
+		t.Helper()
+		if len(got) != n {
+			t.Fatalf("%s: %d regions reached the backend, want %d", what, len(got), n)
+		}
+		for i, o := range got {
+			if o != origin(i) {
+				t.Fatalf("%s: region %d origin = %+v, want %+v", what, i, o, origin(i))
+			}
+		}
+	}
+	one := Extent3D{Width: 1, Height: 1, DepthOrArrayLayers: 1}
+	layout := ImageDataLayout{BytesPerRow: 256, RowsPerImage: 1}
+
+	t.Run("buffer to texture", func(t *testing.T) {
+		t.Parallel()
+		f := newZeroSizeFixture(t)
+		enc := f.encoder(t)
+		regions := make([]BufferTextureCopy, n)
+		for i := range regions {
+			regions[i] = BufferTextureCopy{
+				BufferLayout: layout,
+				TextureBase:  ImageCopyTexture{Texture: f.dstTex, Origin: origin(i)},
+				Size:         one,
+			}
+		}
+		enc.CopyBufferToTexture(f.srcBuf, f.dstTex, regions)
+		got := make([]Origin3D, 0, n)
+		for _, r := range f.raw.encoder.lastBufferToTexture {
+			got = append(got, Origin3D(r.TextureBase.Origin))
+		}
+		checkOrigins(t, "CopyBufferToTexture", got)
+		if _, err := enc.Finish(); err != nil {
+			t.Fatalf("Finish: %v", err)
+		}
+	})
+
+	t.Run("texture to buffer", func(t *testing.T) {
+		t.Parallel()
+		f := newZeroSizeFixture(t)
+		enc := f.encoder(t)
+		regions := make([]BufferTextureCopy, n)
+		for i := range regions {
+			regions[i] = BufferTextureCopy{
+				BufferLayout: layout,
+				TextureBase:  ImageCopyTexture{Texture: f.srcTex, Origin: origin(i)},
+				Size:         one,
+			}
+		}
+		enc.CopyTextureToBuffer(f.srcTex, f.dstBuf, regions)
+		got := make([]Origin3D, 0, n)
+		for _, r := range f.raw.encoder.lastTextureToBuffer {
+			got = append(got, Origin3D(r.TextureBase.Origin))
+		}
+		checkOrigins(t, "CopyTextureToBuffer", got)
+		if _, err := enc.Finish(); err != nil {
+			t.Fatalf("Finish: %v", err)
+		}
+	})
+
+	t.Run("texture to texture", func(t *testing.T) {
+		t.Parallel()
+		f := newZeroSizeFixture(t)
+		enc := f.encoder(t)
+		regions := make([]TextureCopy, n)
+		for i := range regions {
+			regions[i] = TextureCopy{
+				Source:      ImageCopyTexture{Texture: f.srcTex, Origin: origin(i)},
+				Destination: ImageCopyTexture{Texture: f.dstTex, Origin: origin(n - 1 - i)},
+				Size:        one,
+			}
+		}
+		enc.CopyTextureToTexture(f.srcTex, f.dstTex, regions)
+		src, dst := make([]Origin3D, 0, n), make([]Origin3D, 0, n)
+		for _, r := range f.raw.encoder.lastTextureToTexture {
+			src = append(src, Origin3D(r.SrcBase.Origin))
+			dst = append(dst, Origin3D(r.DstBase.Origin))
+		}
+		checkOrigins(t, "CopyTextureToTexture source", src)
+		for i := range dst {
+			if want := origin(n - 1 - i); dst[i] != want {
+				t.Fatalf("CopyTextureToTexture: region %d destination origin = %+v, want %+v", i, dst[i], want)
+			}
+		}
+		if _, err := enc.Finish(); err != nil {
+			t.Fatalf("Finish: %v", err)
+		}
+	})
+}
