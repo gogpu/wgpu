@@ -46,6 +46,15 @@ type renderBenchScene struct {
 }
 
 func newRenderBenchScene(b *testing.B) *renderBenchScene {
+	return newRenderBenchSceneLayouts(b, false)
+}
+
+// newRenderBenchSceneLayouts builds the scene; with separateLayouts the
+// pipeline layout is made of bind group layouts created apart from, but
+// equal to, the ones the groups were made with, so every compatibility
+// check compares the layouts entry by entry (as with a pipeline whose
+// layout was derived from its shader).
+func newRenderBenchSceneLayouts(b *testing.B, separateLayouts bool) *renderBenchScene {
 	b.Helper()
 	device, _, cleanup, err := wgputest.NewNoopDevice()
 	if err != nil {
@@ -60,16 +69,22 @@ func newRenderBenchScene(b *testing.B) *renderBenchScene {
 			b.Fatalf("%s: %v", what, err)
 		}
 	}
-	var layouts [2]*wgpu.BindGroupLayout
+	layoutDesc := &wgpu.BindGroupLayoutDescriptor{
+		Entries: []gputypes.BindGroupLayoutEntry{{
+			Binding:    0,
+			Visibility: gputypes.ShaderStageVertex,
+			Buffer:     &gputypes.BufferBindingLayout{Type: gputypes.BufferBindingTypeUniform, MinBindingSize: 64},
+		}},
+	}
+	var layouts, pipelineLayouts [2]*wgpu.BindGroupLayout
 	for i := range layouts {
-		layouts[i], err = device.CreateBindGroupLayout(&wgpu.BindGroupLayoutDescriptor{
-			Entries: []gputypes.BindGroupLayoutEntry{{
-				Binding:    0,
-				Visibility: gputypes.ShaderStageVertex,
-				Buffer:     &gputypes.BufferBindingLayout{Type: gputypes.BufferBindingTypeUniform, MinBindingSize: 64},
-			}},
-		})
+		layouts[i], err = device.CreateBindGroupLayout(layoutDesc)
 		check("CreateBindGroupLayout", err)
+		pipelineLayouts[i] = layouts[i]
+		if separateLayouts {
+			pipelineLayouts[i], err = device.CreateBindGroupLayout(layoutDesc)
+			check("CreateBindGroupLayout", err)
+		}
 		uniform, err := device.CreateBuffer(&wgpu.BufferDescriptor{Size: 256, Usage: wgpu.BufferUsageUniform})
 		check("CreateBuffer(uniform)", err)
 		s.groups[i], err = device.CreateBindGroup(&wgpu.BindGroupDescriptor{
@@ -79,7 +94,7 @@ func newRenderBenchScene(b *testing.B) *renderBenchScene {
 		check("CreateBindGroup", err)
 	}
 	pipelineLayout, err := device.CreatePipelineLayout(&wgpu.PipelineLayoutDescriptor{
-		BindGroupLayouts: layouts[:],
+		BindGroupLayouts: pipelineLayouts[:],
 	})
 	check("CreatePipelineLayout", err)
 	shader, err := device.CreateShaderModule(&wgpu.ShaderModuleDescriptor{WGSL: renderBenchShader})
@@ -205,6 +220,39 @@ func BenchmarkRenderPassChangingState(b *testing.B) {
 		for d := 0; d < renderBenchDraws; d++ {
 			pass.SetBindGroup(1, s.groups[d&1], nil)
 			pass.DrawIndexed(gputypes.DrawIndexedArgs{IndexCount: 6, InstanceCount: 1})
+		}
+		if err := pass.End(); err != nil {
+			b.Fatalf("End: %v", err)
+		}
+		finishBench(b, enc)
+	}
+}
+
+// BenchmarkRenderPassDrawsOnly records one frame that sets the pipeline, the
+// groups and the buffers once and then draws 100 times: the per-draw cost of
+// the draw-time validation alone. The pipeline layout's bind group layouts
+// are equal to, but not the same objects as, the groups' layouts.
+func BenchmarkRenderPassDrawsOnly(b *testing.B) {
+	s := newRenderBenchSceneLayouts(b, true)
+	desc := s.passDescriptor()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		enc, err := s.device.CreateCommandEncoder(nil)
+		if err != nil {
+			b.Fatalf("CreateCommandEncoder: %v", err)
+		}
+		pass, err := enc.BeginRenderPass(desc)
+		if err != nil {
+			b.Fatalf("BeginRenderPass: %v", err)
+		}
+		pass.SetPipeline(s.pipeline)
+		pass.SetBindGroup(0, s.groups[0], nil)
+		pass.SetBindGroup(1, s.groups[1], nil)
+		pass.SetVertexBuffer(0, s.vertex, 0)
+		pass.SetIndexBuffer(s.index, gputypes.IndexFormatUint16, 0)
+		for d := 0; d < renderBenchDraws; d++ {
+			pass.DrawIndexed(gputypes.DrawIndexedArgs{IndexCount: 6, InstanceCount: 1, FirstIndex: uint32(d) * 6})
 		}
 		if err := pass.End(); err != nil {
 			b.Fatalf("End: %v", err)

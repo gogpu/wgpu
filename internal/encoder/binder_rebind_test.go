@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu/internal/core"
 	"github.com/gogpu/wgpu/internal/hal"
+	"github.com/gogpu/wgpu/internal/pipeline"
 	"github.com/gogpu/wgpu/internal/resource"
 )
 
@@ -213,4 +215,57 @@ func TestBinderSetGroupUnchanged(t *testing.T) {
 	}
 	b.Flush(pass)
 	expectBound(t, "after reset", pass, 0)
+}
+
+// TestBinderChecksFollowState checks that the draw-time checks, which keep
+// their last success, report again as soon as a group, a pipeline layout or
+// the pipeline's late buffer sizes change, and after reset.
+func TestBinderChecksFollowState(t *testing.T) {
+	l0, l1 := rebindLayout(false), rebindLayout(true) // incompatible
+	g0 := resource.NewBindGroup(&resource.BindGroupInit{
+		HAL: &testHALBindGroup{}, Layout: l0,
+		LateBufferBindingInfos: []resource.LateBufferBindingInfo{{BindingIndex: 0, Size: 128}},
+	})
+	g1 := rebindGroup(l1)
+	var b Binder
+	late := func(size uint64) [core.MaxBindGroups]pipeline.LateSizedBufferGroup {
+		var groups [core.MaxBindGroups]pipeline.LateSizedBufferGroup
+		groups[0] = pipeline.LateSizedBufferGroup{ShaderSizes: []uint64{size}}
+		return groups
+	}
+	check := func(step string, wantCompat, wantLate bool) {
+		t.Helper()
+		for i := 0; i < 2; i++ { // the second call reads the cached result
+			if err := b.CheckCompatibility(); (err == nil) != wantCompat {
+				t.Errorf("%s: CheckCompatibility() = %v, want ok=%v", step, err, wantCompat)
+			}
+			if err := b.CheckLateBufferBindings(); (err == nil) != wantLate {
+				t.Errorf("%s: CheckLateBufferBindings() = %v, want ok=%v", step, err, wantLate)
+			}
+		}
+	}
+
+	b.UpdateExpectations([]*resource.BindGroupLayout{l0})
+	b.UpdateLateBufferBindingsFromPipeline(late(64))
+	b.SetGroup(0, g0, nil)
+	check("compatible group, large enough buffer", true, true)
+
+	b.SetGroup(0, g1, nil)
+	check("incompatible group", false, true)
+
+	b.SetGroup(0, g0, nil)
+	check("compatible group again", true, true)
+
+	b.UpdateLateBufferBindingsFromPipeline(late(256))
+	check("pipeline needs a larger buffer", true, false)
+
+	b.UpdateLateBufferBindingsFromPipeline(late(64))
+	check("pipeline fits again", true, true)
+
+	b.UpdateExpectations([]*resource.BindGroupLayout{l1})
+	check("pipeline layout changed", false, true)
+
+	b.reset()
+	b.UpdateExpectations([]*resource.BindGroupLayout{l0})
+	check("after reset, no group", false, true)
 }

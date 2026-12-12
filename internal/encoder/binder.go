@@ -104,11 +104,29 @@ type Binder struct {
 	// higher slot too). Flush binds the valid slots from here up.
 	// Matches Rust wgpu-core's BoundBindGroupLayouts.rebind_start.
 	rebindStart uint32
+
+	// compatible and lateBindingsChecked record that CheckCompatibility and
+	// CheckLateBufferBindings passed for the current state. Both checks read
+	// only what assign, assignBindGroup (SetGroup), UpdateExpectations,
+	// UpdateLateBufferBindingsFromPipeline and reset change, and each of
+	// those clears the flags (invalidateChecks), so a draw that follows
+	// another with no state change in between skips the walk over the slots.
+	// A failed check is not cached: it runs, and reports, every time.
+	compatible          bool
+	lateBindingsChecked bool
+}
+
+// invalidateChecks forgets that the draw-time checks passed: the state they
+// read is about to change.
+func (b *Binder) invalidateChecks() {
+	b.compatible = false
+	b.lateBindingsChecked = false
 }
 
 // reset clears all binder state: the pass has no pipeline and no bind groups.
 // Called after ExecuteBundles (Rust wgpu-core State::reset_bundle).
 func (b *Binder) reset() {
+	b.invalidateChecks()
 	b.assigned = [core.MaxBindGroups]*resource.BindGroupLayout{}
 	b.expected = [core.MaxBindGroups]*resource.BindGroupLayout{}
 	b.maxSlots = 0
@@ -129,6 +147,7 @@ func (b *Binder) UpdateExpectations(layouts []*resource.BindGroupLayout) {
 	if len(layouts) > core.MaxBindGroups {
 		layouts = layouts[:core.MaxBindGroups]
 	}
+	b.invalidateChecks()
 	b.maxSlots = uint32(len(layouts)) //nolint:gosec // at most MaxBindGroups
 
 	var next [core.MaxBindGroups]*resource.BindGroupLayout
@@ -237,6 +256,7 @@ func (b *Binder) ActiveGroup(i uint32) *resource.BindGroup {
 //
 // Matches Rust wgpu-core's Binder::change_pipeline_layout (command/bind.rs:341-375).
 func (b *Binder) UpdateLateBufferBindingsFromPipeline(lateGroups [core.MaxBindGroups]pipeline.LateSizedBufferGroup) {
+	b.invalidateChecks()
 	for i, lateGroup := range lateGroups {
 		payload := &b.payloads[i]
 		payload.lateBindingsEffectiveCount = len(lateGroup.ShaderSizes)
@@ -267,6 +287,7 @@ func (b *Binder) assignBindGroup(index uint32, bindGroup *resource.BindGroup) {
 	if index >= core.MaxBindGroups {
 		return
 	}
+	b.invalidateChecks()
 	payload := &b.payloads[index]
 
 	infos := bindGroup.LateBufferBindingInfos()
@@ -293,6 +314,7 @@ func (b *Binder) assignBindGroup(index uint32, bindGroup *resource.BindGroup) {
 // backend binding becomes stale (Rust BoundBindGroupLayouts::assign).
 func (b *Binder) assign(index uint32, layout *resource.BindGroupLayout) {
 	if index < core.MaxBindGroups {
+		b.invalidateChecks()
 		b.assigned[index] = layout
 		b.updateRebindStart(index)
 	}
@@ -331,6 +353,9 @@ func ValidateSetBindGroup(passName string, index uint32, group *resource.BindGro
 //
 // Matches Rust wgpu-core's Binder::check_late_buffer_bindings (command/bind.rs:480-499).
 func (b *Binder) CheckLateBufferBindings() error {
+	if b.lateBindingsChecked {
+		return nil
+	}
 	for groupIndex := uint32(0); groupIndex < b.maxSlots; groupIndex++ {
 		payload := &b.payloads[groupIndex]
 		effectiveCount := payload.lateBindingsEffectiveCount
@@ -349,6 +374,7 @@ func (b *Binder) CheckLateBufferBindings() error {
 			}
 		}
 	}
+	b.lateBindingsChecked = true
 	return nil
 }
 
@@ -373,6 +399,9 @@ var (
 // The returned error wraps errBindGroupMissing or ErrBindGroupIncompatible
 // so callers can re-wrap with the appropriate public sentinel.
 func (b *Binder) CheckCompatibility() error {
+	if b.compatible {
+		return nil
+	}
 	for i := uint32(0); i < b.maxSlots; i++ {
 		exp := b.expected[i]
 		if exp == nil {
@@ -393,6 +422,7 @@ func (b *Binder) CheckCompatibility() error {
 			)
 		}
 	}
+	b.compatible = true
 	return nil
 }
 
