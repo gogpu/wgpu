@@ -629,9 +629,13 @@ func (r *RenderPassEncoder) fetchTrianglesSPIRV(
 		}
 	}
 
-	// Execute vertex shader for each (instance, vertex) pair.
+	// Execute vertex shader for each (instance, vertex) pair. The input and
+	// output maps are reused by every invocation of the draw: each one's
+	// values are read before the next runs.
 	var allTriangles []raster.Triangle
 	asm := r.newPrimitiveAssembler(targetW, targetH, r.interpolationMasks())
+	inputs := make(map[uint32]shader.Value, len(locationInputs)+2)
+	outputs := make(map[uint32]shader.Value, len(locationOutputs)+1)
 
 	for inst := uint32(0); inst < instanceCount; inst++ {
 		instanceID := firstInstance + inst
@@ -641,7 +645,7 @@ func (r *RenderPassEncoder) fetchTrianglesSPIRV(
 			vertexID := r.drawVertexIndex(firstVertex, vert)
 
 			// Build input map for this invocation.
-			inputs := make(map[uint32]shader.Value)
+			clear(inputs)
 			if hasVertexIndex {
 				inputs[vertexIndexVarID] = shader.ValUint(vertexID)
 			}
@@ -681,8 +685,7 @@ func (r *RenderPassEncoder) fetchTrianglesSPIRV(
 
 			// Execute vertex shader.
 			ctx.Inputs = inputs
-			outputs, err := parsed.ExecuteWithContext(vsEntry, ctx)
-			if err != nil {
+			if err := parsed.ExecuteInto(vsEntry, ctx, outputs); err != nil {
 				hal.Logger().Debug("software: SPIR-V vertex shader failed",
 					"vertex", vertexID, "instance", instanceID, "error", err)
 				return nil
@@ -1304,6 +1307,10 @@ func (r *RenderPassEncoder) executeSPIRVDraw(w, h int, vertexCount, instanceCoun
 	var allTriangles []raster.Triangle
 	hasLocOutputs := len(s.locationOutputs) > 0
 	asm := r.newPrimitiveAssembler(w, h, r.interpolationMasks())
+	// One input and one output map for the whole draw, as in the vertex
+	// buffer path.
+	inputs := make(map[uint32]shader.Value, 2)
+	outputs := make(map[uint32]shader.Value, len(s.locationOutputs)+1)
 
 	for inst := uint32(0); inst < instanceCount; inst++ {
 		instanceID := firstInstance + inst
@@ -1312,16 +1319,14 @@ func (r *RenderPassEncoder) executeSPIRVDraw(w, h int, vertexCount, instanceCoun
 		for vert := uint32(0); vert < vertexCount; vert++ {
 			vertexID := r.drawVertexIndex(firstVertex, vert)
 
-			inputs := map[uint32]shader.Value{
-				s.vertexIndexVarID: shader.ValUint(vertexID),
-			}
+			clear(inputs)
+			inputs[s.vertexIndexVarID] = shader.ValUint(vertexID)
 			if s.hasInstanceIndex {
 				inputs[s.instanceIndexVarID] = shader.ValUint(instanceID)
 			}
 
 			ctx.Inputs = inputs
-			outputs, err := s.parsed.ExecuteWithContext(s.vsEntry, ctx)
-			if err != nil {
+			if err := s.parsed.ExecuteInto(s.vsEntry, ctx, outputs); err != nil {
 				return false
 			}
 
@@ -1533,18 +1538,14 @@ func (fi *fragmentInterface) inputWidth(varID uint32) int {
 	return 4
 }
 
-// inputs builds the input values of one fragment invocation. Interpolated
-// attributes are the flat concatenation of the vertex @location outputs in
-// location order; they are handed back by component count and converted by
-// each input's type (shader.Module.InterfaceValue). The position builtin is
-// the pixel center in framebuffer coordinates, the depth and 1/w.
-func (fi *fragmentInterface) inputs(frag *raster.Fragment) map[uint32]shader.Value {
-	return fi.fillInputs(frag, make(map[uint32]shader.Value, len(fi.locationInputs)+1))
-}
-
-// fillInputs stores the input values of frag (see inputs) in inputs, which
-// it creates when nil, and returns it. The quad path reuses one map per
-// lane, so it allocates no map per fragment.
+// fillInputs stores the input values of one fragment invocation, frag, in
+// inputs, which it creates when nil, and returns it. Interpolated attributes
+// are the flat concatenation of the vertex @location outputs in location
+// order; they are handed back by component count and converted by each
+// input's type (shader.Module.InterfaceValue). The position builtin is the
+// pixel center in framebuffer coordinates, the depth and 1/w. Every
+// fragment path reuses its maps (one per draw, or one per quad lane), so it
+// allocates no map per fragment.
 func (fi *fragmentInterface) fillInputs(frag *raster.Fragment, inputs map[uint32]shader.Value) map[uint32]shader.Value {
 	if inputs == nil {
 		inputs = make(map[uint32]shader.Value, len(fi.locationInputs)+1)
@@ -1662,10 +1663,15 @@ func (r *RenderPassEncoder) buildFragmentShaderFunc() (raster.FragmentShaderFunc
 	// Build execution context with bind group resources (uniform buffers, textures, etc.).
 	ctx := r.buildExecutionContext()
 	kind := colorKindOf(r.colorFormat(0))
+	// One input and one output map for the whole draw: the raster runs the
+	// fragments one after another and reads each one's color before the next.
+	inputs := make(map[uint32]shader.Value, len(fi.locationInputs)+1)
+	outputs := make(map[uint32]shader.Value, len(fi.outputs))
 
 	return func(frag *raster.Fragment) ([4]float32, bool) {
-		ctx.Inputs = fi.inputs(frag)
-		outputs, err := fi.parsed.ExecuteWithContext(fi.entry, ctx)
+		clear(inputs)
+		ctx.Inputs = fi.fillInputs(frag, inputs)
+		err := fi.parsed.ExecuteInto(fi.entry, ctx, outputs)
 		if errors.Is(err, shader.ErrDiscarded) {
 			return [4]float32{}, true
 		}
@@ -1706,16 +1712,21 @@ func (r *RenderPassEncoder) buildMRTFragmentShaderFunc() (raster.MRTFragmentShad
 
 	ctx := r.buildExecutionContext()
 	kinds := r.colorKinds()
+	// One set of input and output maps and one color slice for the whole
+	// draw: the raster reads a fragment's colors before it runs the next.
+	inputs := make(map[uint32]shader.Value, len(fi.locationInputs)+1)
+	outputs := make(map[uint32]shader.Value, len(fi.outputs))
+	result := make([][4]float32, numOutputs)
 
 	return func(frag *raster.Fragment) ([][4]float32, bool) {
-		ctx.Inputs = fi.inputs(frag)
-		outputs, err := fi.parsed.ExecuteWithContext(fi.entry, ctx)
+		clear(inputs)
+		ctx.Inputs = fi.fillInputs(frag, inputs)
+		err := fi.parsed.ExecuteInto(fi.entry, ctx, outputs)
 		if errors.Is(err, shader.ErrDiscarded) {
 			return nil, true
 		}
 		if err != nil {
 			// On error, return white for all targets.
-			result := make([][4]float32, numOutputs)
 			for i := range result {
 				result[i] = [4]float32{1, 1, 1, 1}
 			}
@@ -1723,7 +1734,7 @@ func (r *RenderPassEncoder) buildMRTFragmentShaderFunc() (raster.MRTFragmentShad
 		}
 
 		// Collect outputs by location.
-		result := make([][4]float32, numOutputs)
+		clear(result)
 		for _, lo := range fi.outputs {
 			colorVal, ok := outputs[lo.varID]
 			if !ok {

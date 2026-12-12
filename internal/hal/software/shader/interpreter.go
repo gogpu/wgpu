@@ -64,18 +64,38 @@ func (m *Module) ExecuteWithContext(entryPoint string, ctx *ExecutionContext) (m
 // When debug is non-nil, the interpreter fires callbacks for breakpoints,
 // variable watches, and instruction tracing. See DebugContext for details.
 func (m *Module) ExecuteWithDebug(entryPoint string, ctx *ExecutionContext, debug *DebugContext) (map[uint32]Value, error) {
+	outputs := make(map[uint32]Value)
+	if err := m.execute(entryPoint, ctx, debug, outputs); err != nil {
+		return nil, err
+	}
+	return outputs, nil
+}
+
+// ExecuteInto runs the named entry point as ExecuteWithContext does, but
+// stores the output values in outputs, which it clears first, instead of in
+// a new map. A caller running many invocations, as a draw does per vertex
+// and per fragment, reuses one map; on an error (ErrDiscarded included) it
+// is left empty.
+func (m *Module) ExecuteInto(entryPoint string, ctx *ExecutionContext, outputs map[uint32]Value) error {
+	clear(outputs)
+	return m.execute(entryPoint, ctx, nil, outputs)
+}
+
+// execute runs the named entry point and, when it completes, stores its
+// output values in outputs (see ExecuteWithDebug).
+func (m *Module) execute(entryPoint string, ctx *ExecutionContext, debug *DebugContext, outputs map[uint32]Value) error {
 	if ctx == nil {
 		ctx = &ExecutionContext{}
 	}
 
 	ep, ok := m.EntryPoints[entryPoint]
 	if !ok {
-		return nil, fmt.Errorf("spirv: entry point %q not found", entryPoint)
+		return fmt.Errorf("spirv: entry point %q not found", entryPoint)
 	}
 
 	fn, ok := m.Functions[entryPoint]
 	if !ok {
-		return nil, fmt.Errorf("spirv: function body for %q not found", entryPoint)
+		return fmt.Errorf("spirv: function body for %q not found", entryPoint)
 	}
 
 	// Acquire a pooled interpreter to avoid allocating per call.
@@ -101,21 +121,20 @@ func (m *Module) ExecuteWithDebug(entryPoint string, ctx *ExecutionContext, debu
 	// Execute the function body.
 	if err := interp.run(); err != nil {
 		m.putInterpreter(interp)
-		return nil, err
+		return err
 	}
 	if interp.demoted {
 		// Ran to its end as a helper: the fragment writes nothing.
 		m.putInterpreter(interp)
-		return nil, ErrDiscarded
+		return ErrDiscarded
 	}
 
-	outputs := make(map[uint32]Value)
 	interp.collectOutputs(outputs)
 
 	// Return interpreter to pool for reuse.
 	m.putInterpreter(interp)
 
-	return outputs, nil
+	return nil
 }
 
 // fRem is SPIR-V OpFRem (WGSL f32 %): a - b*trunc(a/b), with the sign of a.
