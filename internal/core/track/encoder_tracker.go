@@ -178,10 +178,8 @@ func (t *EncoderTextureTracker) own(index TrackerIndex) (start, end *textureStat
 }
 
 func (t *EncoderTextureTracker) ensureSize(size int) {
-	for len(t.end) < size {
-		t.start = append(t.start, textureState{})
-		t.end = append(t.end, textureState{})
-	}
+	t.start = growZeroed(t.start, size)
+	t.end = growZeroed(t.end, size)
 }
 
 // EncoderBufferTracker tracks buffer states across the commands of one
@@ -283,10 +281,8 @@ func (t *EncoderBufferTracker) IsEmpty() bool {
 }
 
 func (t *EncoderBufferTracker) ensureSize(size int) {
-	for len(t.end) < size {
-		t.start = append(t.start, BufferUsesNone)
-		t.end = append(t.end, BufferUsesNone)
-	}
+	t.start = growZeroed(t.start, size)
+	t.end = growZeroed(t.end, size)
 }
 
 // trackerIndexAt converts a dense state-slice position into a TrackerIndex.

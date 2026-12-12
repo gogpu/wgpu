@@ -319,9 +319,7 @@ func (t *TextureTracker) MergeEncoder(enc *EncoderTextureTracker) []TexturePendi
 
 // ensureSize grows the state vector if needed.
 func (t *TextureTracker) ensureSize(size int) {
-	for len(t.states) < size {
-		t.states = append(t.states, textureState{})
-	}
+	t.states = growZeroed(t.states, size)
 }
 
 // mergeTexture applies a use of a texture that first uses each subresource
@@ -420,13 +418,13 @@ func (s *TextureUsageScope) Clear() {
 // taken back, with the storage of their subresources; SetUsage resets each
 // before its first use.
 func (s *TextureUsageScope) ensureSize(size int) {
-	for len(s.states) < size {
-		if len(s.states) < cap(s.states) {
-			s.states = s.states[:len(s.states)+1]
-			continue
-		}
-		s.states = append(s.states, textureState{})
+	if size <= len(s.states) {
+		return
 	}
+	if size > cap(s.states) {
+		s.states = growZeroed(s.states[:cap(s.states)], size)
+	}
+	s.states = s.states[:size]
 }
 
 // TexturePendingTransition represents a texture state transition that needs
