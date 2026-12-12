@@ -55,10 +55,7 @@ func validateFloat32FilterableBindings(
 		return nil
 	}
 
-	layoutByBinding := make(map[uint32]*gputypes.BindGroupLayoutEntry, len(layoutEntries))
-	for i := range layoutEntries {
-		layoutByBinding[layoutEntries[i].Binding] = &layoutEntries[i]
-	}
+	layoutByBinding := newLayoutEntryFinder(layoutEntries)
 
 	filteringSampler := false
 	for _, info := range samplerInfos {
@@ -72,7 +69,7 @@ func validateFloat32FilterableBindings(
 		if !isUnfilterable32BitFloatFormat(tex.Format) {
 			continue
 		}
-		layoutEntry := layoutByBinding[tex.Binding]
+		layoutEntry := layoutByBinding.find(tex.Binding)
 		if layoutEntry == nil || layoutEntry.Texture == nil {
 			continue
 		}
