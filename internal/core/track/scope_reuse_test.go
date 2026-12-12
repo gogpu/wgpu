@@ -112,3 +112,52 @@ func TestUsageScopes_TransitionsInIndexOrder(t *testing.T) {
 		t.Fatalf("transitions = %+v, want indices 2, 5, 9", transitions)
 	}
 }
+
+// TestEncoderTrackers_Reset reuses command-buffer trackers the way the core
+// tracker pool does: after Reset nothing of the previous command buffer may
+// be visible, and the next command buffer's first uses start fresh.
+func TestEncoderTrackers_Reset(t *testing.T) {
+	const high TrackerIndex = 4096
+
+	buffers := NewEncoderBufferTracker()
+	buffers.SetSingle(high, BufferUsesStorageWrite)
+	buffers.SetSingle(high, BufferUsesCopySrc)
+	buffers.SetSingle(2, BufferUsesVertex)
+	textures := NewEncoderTextureTracker()
+	textures.AppendSingle(nil, high, selectMipLevel(1), TextureUsesColorTarget)
+
+	buffers.Reset()
+	textures.Reset()
+	if !buffers.IsEmpty() || buffers.IsUsed(high) || buffers.IsUsed(2) {
+		t.Fatal("reset buffer tracker still reports a use")
+	}
+	if !textures.IsEmpty() || textures.IsUsed(high) {
+		t.Fatal("reset texture tracker still reports a use")
+	}
+
+	// First uses again: no transition, start and end are the new usage.
+	if _, needed := buffers.SetSingle(high, BufferUsesUniform); needed {
+		t.Fatal("first use after Reset produced a transition")
+	}
+	if buffers.StartUsage(high) != BufferUsesUniform || buffers.EndUsage(high) != BufferUsesUniform {
+		t.Fatalf("start/end after Reset = %v/%v, want Uniform", buffers.StartUsage(high), buffers.EndUsage(high))
+	}
+	if got := textures.AppendSingle(nil, high, TextureSelector{}, TextureUsesResource); len(got) != 0 {
+		t.Fatalf("first texture use after Reset produced transitions %+v", got)
+	}
+	if textures.StartUsage(high) != TextureUsesResource || textures.EndUsage(high) != TextureUsesResource {
+		t.Fatalf("texture start/end after Reset = %v/%v, want Resource (whole)", textures.StartUsage(high), textures.EndUsage(high))
+	}
+
+	// The device merge sees only the current command buffer's uses.
+	device := NewBufferTracker()
+	device.InsertSingle(2, BufferUsesCopyDst)
+	device.InsertSingle(high, BufferUsesCopyDst)
+	transitions := device.MergeEncoder(buffers)
+	if len(transitions) != 1 || transitions[0].Index != high {
+		t.Fatalf("merge after Reset = %+v, want only index %d", transitions, high)
+	}
+	if got := device.GetUsage(2); got != BufferUsesCopyDst {
+		t.Fatalf("index 2 after merge = %v, want CopyDst (not in this command buffer)", got)
+	}
+}

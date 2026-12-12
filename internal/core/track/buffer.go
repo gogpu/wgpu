@@ -232,12 +232,8 @@ func (t *BufferTracker) MergeEncoder(enc *EncoderBufferTracker) []PendingTransit
 		return nil
 	}
 	var transitions []PendingTransition
-	for i := range enc.end {
-		index, valid := trackerIndexAt(i)
-		if !valid || !enc.metadata.IsOwned(index) {
-			continue
-		}
-		start, end := enc.start[i], enc.end[i]
+	for _, index := range enc.sortedUsed() {
+		start, end := enc.start[index], enc.end[index]
 		if !t.IsTracked(index) {
 			t.InsertSingle(index, end)
 			continue

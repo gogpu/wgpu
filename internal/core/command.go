@@ -283,12 +283,9 @@ func (d *Device) CreateCommandEncoder(label string) (*CoreCommandEncoder, error)
 
 	// 5. Create core encoder
 	enc := &CoreCommandEncoder{
-		raw:    NewSnatchable(halEncoder),
-		device: d,
-		mutable: &CommandBufferMutable{
-			textureTracker: track.NewEncoderTextureTracker(),
-			bufferTracker:  track.NewEncoderBufferTracker(),
-		},
+		raw:     NewSnatchable(halEncoder),
+		device:  d,
+		mutable: newCommandBufferMutable(),
 		label:   label,
 		halOpen: true,
 		// A standalone encoder is never split whatever the backend records:
@@ -315,12 +312,9 @@ func (d *Device) CreateCommandEncoderWithHAL(halEncoder hal.CommandEncoder, labe
 	}
 
 	enc := &CoreCommandEncoder{
-		raw:    NewSnatchable(halEncoder),
-		device: d,
-		mutable: &CommandBufferMutable{
-			textureTracker: track.NewEncoderTextureTracker(),
-			bufferTracker:  track.NewEncoderBufferTracker(),
-		},
+		raw:     NewSnatchable(halEncoder),
+		device:  d,
+		mutable: newCommandBufferMutable(),
 		label:   label,
 		halOpen: true,
 		// Pooled, so its command buffers are reclaimed by ResetAll; it still
@@ -2017,7 +2011,11 @@ func (cb *CoreCommandBuffer) BufferScope() *track.EncoderBufferTracker {
 // Reference: wgpu-core consumes a baked command buffer's trackers on submit
 // (device/queue.rs merges them into the device tracker; the command buffer is
 // spent), it never keeps them reachable through the submitted object.
+//
+// The trackers go back to the encoder tracker pools (see tracker_pool.go).
+// Calling it again does nothing.
 func (cb *CoreCommandBuffer) ReleaseTrackers() {
+	cb.mutable.recycleTrackers()
 	cb.mutable = nil
 }
 

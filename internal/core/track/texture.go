@@ -306,11 +306,8 @@ func (t *TextureTracker) MergeEncoder(enc *EncoderTextureTracker) []TexturePendi
 		return nil
 	}
 	var transitions textureTransitionList
-	for i := range enc.end {
-		index, valid := trackerIndexAt(i)
-		if valid && enc.metadata.IsOwned(index) {
-			t.mergeTexture(&transitions, index, &enc.start[i], &enc.end[i])
-		}
+	for _, index := range enc.sortedUsed() {
+		t.mergeTexture(&transitions, index, &enc.start[index], &enc.end[index])
 	}
 	return transitions
 }
