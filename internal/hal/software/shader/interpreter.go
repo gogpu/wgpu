@@ -64,18 +64,38 @@ func (m *Module) ExecuteWithContext(entryPoint string, ctx *ExecutionContext) (m
 // When debug is non-nil, the interpreter fires callbacks for breakpoints,
 // variable watches, and instruction tracing. See DebugContext for details.
 func (m *Module) ExecuteWithDebug(entryPoint string, ctx *ExecutionContext, debug *DebugContext) (map[uint32]Value, error) {
+	outputs := make(map[uint32]Value)
+	if err := m.execute(entryPoint, ctx, debug, outputs); err != nil {
+		return nil, err
+	}
+	return outputs, nil
+}
+
+// ExecuteInto runs the named entry point as ExecuteWithContext does, but
+// stores the output values in outputs, which it clears first, instead of in
+// a new map. A caller running many invocations, as a draw does per vertex
+// and per fragment, reuses one map; on an error (ErrDiscarded included) it
+// is left empty.
+func (m *Module) ExecuteInto(entryPoint string, ctx *ExecutionContext, outputs map[uint32]Value) error {
+	clear(outputs)
+	return m.execute(entryPoint, ctx, nil, outputs)
+}
+
+// execute runs the named entry point and, when it completes, stores its
+// output values in outputs (see ExecuteWithDebug).
+func (m *Module) execute(entryPoint string, ctx *ExecutionContext, debug *DebugContext, outputs map[uint32]Value) error {
 	if ctx == nil {
 		ctx = &ExecutionContext{}
 	}
 
 	ep, ok := m.EntryPoints[entryPoint]
 	if !ok {
-		return nil, fmt.Errorf("spirv: entry point %q not found", entryPoint)
+		return fmt.Errorf("spirv: entry point %q not found", entryPoint)
 	}
 
 	fn, ok := m.Functions[entryPoint]
 	if !ok {
-		return nil, fmt.Errorf("spirv: function body for %q not found", entryPoint)
+		return fmt.Errorf("spirv: function body for %q not found", entryPoint)
 	}
 
 	// Acquire a pooled interpreter to avoid allocating per call.
@@ -101,21 +121,20 @@ func (m *Module) ExecuteWithDebug(entryPoint string, ctx *ExecutionContext, debu
 	// Execute the function body.
 	if err := interp.run(); err != nil {
 		m.putInterpreter(interp)
-		return nil, err
+		return err
 	}
 	if interp.demoted {
 		// Ran to its end as a helper: the fragment writes nothing.
 		m.putInterpreter(interp)
-		return nil, ErrDiscarded
+		return ErrDiscarded
 	}
 
-	outputs := make(map[uint32]Value)
 	interp.collectOutputs(outputs)
 
 	// Return interpreter to pool for reuse.
 	m.putInterpreter(interp)
 
-	return outputs, nil
+	return nil
 }
 
 // fRem is SPIR-V OpFRem (WGSL f32 %): a - b*trunc(a/b), with the sign of a.
@@ -197,8 +216,8 @@ type interpreter struct {
 
 	// inv is the per-invocation scratch arena every frame of one invocation
 	// shares: callFunction gives a callee interp.inv. Composite backings,
-	// SubPointer objects and SampledImageValue boxes built while the
-	// invocation runs are bump-allocated from it and are never recycled
+	// SubPointer and BufferPointer objects and SampledImageValue boxes built
+	// while the invocation runs are bump-allocated from it and are never recycled
 	// within the invocation, so a Value built in a callee stays valid in the
 	// caller and after a return. A top-level interpreter owns ownInv and
 	// resets it in beginInvocation; the arena is reused only once the
@@ -216,6 +235,7 @@ type interpreter struct {
 const (
 	invArrayCap        = 64 // Value slots holding composite backings
 	invSubCap          = 32 // SubPointer objects, each with its inline index path
+	invBufPtrCap       = 64 // BufferPointer objects (storage and workgroup access chains)
 	invSampledImageCap = 16 // SampledImageValue boxes
 )
 
@@ -227,6 +247,8 @@ type invState struct {
 	arrayIdx   int
 	subs       []SubPointer
 	subIdx     int
+	bufPtrs    []BufferPointer
+	bufPtrIdx  int
 	sampled    []SampledImageValue
 	sampledIdx int
 }
@@ -241,10 +263,12 @@ func (interp *interpreter) beginInvocation() {
 	if inv.arrays == nil {
 		inv.arrays = make([]Value, invArrayCap)
 		inv.subs = make([]SubPointer, invSubCap)
+		inv.bufPtrs = make([]BufferPointer, invBufPtrCap)
 		inv.sampled = make([]SampledImageValue, invSampledImageCap)
 	}
 	inv.arrayIdx = 0
 	inv.subIdx = 0
+	inv.bufPtrIdx = 0
 	inv.sampledIdx = 0
 	interp.inv = inv
 }
@@ -280,6 +304,29 @@ func (interp *interpreter) allocSubPointer(parent *Pointer, n int) *SubPointer {
 	sp := &SubPointer{Parent: parent}
 	sp.setIndexes(n)
 	return sp
+}
+
+// allocBufferPointer returns a BufferPointer holding bp, from the invocation
+// arena when it has room and from the heap otherwise. Like a SubPointer, it is
+// never the same object as one allocated earlier in the invocation. A pointer
+// cannot outlive its invocation: SPIR-V logical addressing keeps pointer
+// values in SSA results, function arguments and Function or Private
+// variables, all of which belong to the invocation, and a store of a pointer
+// into buffer or workgroup memory writes bytes, not the object. The pointers
+// a binding or a workgroup variable starts from (resolveResource,
+// newWorkgroupMemory) outlive invocations and are not taken from here.
+func (interp *interpreter) allocBufferPointer(bp BufferPointer) *BufferPointer {
+	if inv := interp.inv; inv != nil && inv.bufPtrIdx < len(inv.bufPtrs) {
+		p := &inv.bufPtrs[inv.bufPtrIdx]
+		inv.bufPtrIdx++
+		*p = bp
+		return p
+	}
+	// A copy, not &bp: taking the parameter's address would move it to the
+	// heap on every call, the arena one included.
+	p := new(BufferPointer)
+	*p = bp
+	return p
 }
 
 // setIndexes points sp.Indexes at sp.inline for a short path, or at a fresh
@@ -378,27 +425,19 @@ func (m *Module) release(interp *interpreter) {
 
 // initVariables sets up input, output, and function-local variables.
 func (interp *interpreter) initVariables(inputs map[uint32]Value) {
-	m := interp.module
-
-	for _, varID := range interp.ep.InterfaceIDs {
-		vi, ok := m.Variables[varID]
-		if !ok {
-			continue
+	e := interp.module.entry(interp.ep)
+	for i := range e.inputs {
+		in := &e.inputs[i]
+		// Seed from caller-provided inputs, zero without one.
+		val := inputs[in.id]
+		if val.IsNone() {
+			val = cloneValue(in.zero)
 		}
-
-		switch vi.StorageClass {
-		case StorageClassInput:
-			// Seed from caller-provided inputs.
-			val := inputs[varID]
-			if val.IsNone() {
-				// Default zero value based on pointee type.
-				val = zeroValueForVar(m, vi.TypeID)
-			}
-			interp.values[varID] = ValPointer(interp.allocPointer(val))
-
-		case StorageClassOutput:
-			interp.values[varID] = ValPointer(interp.allocPointer(zeroValueForVar(m, vi.TypeID)))
-		}
+		interp.values[in.id] = ValPointer(interp.allocPointer(val))
+	}
+	for i := range e.outputs {
+		out := &e.outputs[i]
+		interp.values[out.id] = ValPointer(interp.allocPointer(cloneValue(out.zero)))
 	}
 	interp.initPrivateVariables()
 }
@@ -580,17 +619,13 @@ func (interp *interpreter) readValueFromBuffer(data []byte, offset uint32, ti *T
 
 	case TypeStruct:
 		members := make([]Value, len(ti.MemberIDs))
-		// For each struct member, look up its type and use MemberDecorate Offset.
-		structTypeID := m.typeID(ti)
-		for i, memberTypeID := range ti.MemberIDs {
-			memberType := m.Types[memberTypeID]
-			if memberType == nil {
+		// Each member at its MemberDecorate Offset.
+		for i, ml := range m.structMembers(ti) {
+			if ml.typ == nil {
 				members[i] = ValUint(0)
 				continue
 			}
-			memberOffset := m.GetMemberOffset(structTypeID, uint32(i))
-			members[i] = interp.readValueFromBuffer(data, offset+memberOffset, memberType,
-				m.memberMatrixStride(structTypeID, uint32(i)))
+			members[i] = interp.readValueFromBuffer(data, offset+ml.offset, ml.typ, ml.matStride)
 		}
 		return ValArray(members)
 
@@ -664,14 +699,11 @@ func (interp *interpreter) writeCompositeToBuffer(data []byte, offset uint32, el
 		}
 
 	case TypeStruct:
-		structTypeID := m.typeID(ti)
-		for i, memberTypeID := range ti.MemberIDs {
+		for i, ml := range m.structMembers(ti) {
 			if i >= len(elems) {
 				break
 			}
-			member := uint32(i)
-			interp.writeValueToBufferTyped(data, offset+m.GetMemberOffset(structTypeID, member), elems[i],
-				m.Types[memberTypeID], m.memberMatrixStride(structTypeID, member))
+			interp.writeValueToBufferTyped(data, offset+ml.offset, elems[i], ml.typ, ml.matStride)
 		}
 	}
 }
@@ -1792,13 +1824,17 @@ func (interp *interpreter) bufferAccessChain(bp *BufferPointer, indexes []uint32
 		switch currentType.Kind {
 		case TypeStruct:
 			// For struct members, use the MemberDecorate Offset if available.
-			structTypeID := m.typeID(currentType)
-			memberOffset := m.GetMemberOffset(structTypeID, idx)
-			offset += memberOffset
-			matStride = m.memberMatrixStride(structTypeID, idx)
-			if int(idx) < len(currentType.MemberIDs) {
-				currentType = m.Types[currentType.MemberIDs[idx]]
+			if members := m.structMembers(currentType); int(idx) < len(members) {
+				ml := members[idx]
+				offset += ml.offset
+				matStride = ml.matStride
+				currentType = ml.typ
 			} else {
+				// Past the last member: no type (and, in valid SPIR-V, no
+				// decorations).
+				structTypeID := m.typeID(currentType)
+				offset += m.GetMemberOffset(structTypeID, idx)
+				matStride = m.memberMatrixStride(structTypeID, idx)
 				currentType = nil
 			}
 
@@ -1829,7 +1865,7 @@ func (interp *interpreter) bufferAccessChain(bp *BufferPointer, indexes []uint32
 		}
 	}
 
-	return &BufferPointer{Buffer: bp.Buffer, Offset: offset, Type: currentType, MatrixStride: matStride}
+	return interp.allocBufferPointer(BufferPointer{Buffer: bp.Buffer, Offset: offset, Type: currentType, MatrixStride: matStride})
 }
 
 // subPointerLoad reads the current value of a sub-element through the parent
