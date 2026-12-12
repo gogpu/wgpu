@@ -4,6 +4,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -491,6 +492,50 @@ func TestRenderPassUsageScopeResolvesAttachments(t *testing.T) {
 		t.Errorf("attachment scope resolves the attachment's texture to %v, want the descriptor's", got)
 	}
 	if got := attachments.resolveTexture(other.TrackingData().Index(), guard); got != nil {
+		t.Errorf("a texture that is no attachment resolves to %v, want nil", got)
+	}
+}
+
+// TestRenderPassUsageScopeResolvesManyAttachments checks attachment lookup
+// for a pass with more attachment textures than the scope keeps inline: each
+// texture resolves to its own attachment view's HAL texture, the first view
+// of a texture used twice wins, and other textures resolve to nothing.
+func TestRenderPassUsageScopeResolvesManyAttachments(t *testing.T) {
+	t.Parallel()
+	device := NewDevice(&mockHALDevice{}, &Adapter{}, gputypes.Features(0), gputypes.DefaultLimits(), "TestDevice")
+	viewOf := func(texture *Texture) *TextureView {
+		return &TextureView{Parent: texture, Dimension: gputypes.TextureViewDimension2D, MipLevelCount: 1, ArrayLayerCount: 1}
+	}
+	const n = 6
+	resolved := make(map[*TextureView]hal.Texture)
+	var desc RenderPassDescriptor
+	var textures []*Texture
+	for i := 0; i < n; i++ {
+		color := newPassUsageTestTexture(device, fmt.Sprintf("color%d", i))
+		target := newPassUsageTestTexture(device, fmt.Sprintf("resolve%d", i))
+		textures = append(textures, color, target)
+		ca := RenderPassColorAttachment{View: viewOf(color), ResolveTarget: viewOf(target)}
+		resolved[ca.View] = namedTexture{name: color.Label()}
+		resolved[ca.ResolveTarget] = namedTexture{name: target.Label()}
+		desc.ColorAttachments = append(desc.ColorAttachments, ca)
+	}
+	desc.ResolveAttachmentTexture = func(view *TextureView) hal.Texture { return resolved[view] }
+	attachments, err := buildRenderPassAttachmentScope(&desc)
+	if err != nil {
+		t.Fatalf("buildRenderPassAttachmentScope: %v", err)
+	}
+	scope := newRenderPassUsageScope(attachments)
+	guard := device.snatchLock.Read()
+	defer guard.Release()
+
+	for _, texture := range textures {
+		want := namedTexture{name: texture.Label()}
+		if got := scope.resolveTexture(texture.TrackingData().Index(), guard); got != want {
+			t.Errorf("texture %s resolves to %v, want %v", texture.Label(), got, want)
+		}
+	}
+	other := newPassUsageTestTexture(device, "other")
+	if got := scope.resolveTexture(other.TrackingData().Index(), guard); got != nil {
 		t.Errorf("a texture that is no attachment resolves to %v, want nil", got)
 	}
 }

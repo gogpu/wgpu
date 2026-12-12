@@ -60,6 +60,11 @@ type passUsageScope struct {
 	textureTransitions []track.TexturePendingTransition
 	bufferBarriers     []hal.BufferBarrier
 	textureBarriers    []hal.TextureBarrier
+
+	// attachments are a render pass's attachment views, resolved before
+	// textureRefs: the scope's usages of an attachment's texture come from
+	// the attachment first. nil for a compute dispatch.
+	attachments *renderPassAttachmentScope
 }
 
 func newPassUsageScope() *passUsageScope {
@@ -73,19 +78,11 @@ func newPassUsageScope() *passUsageScope {
 // the usages of its attachments and how to resolve their textures, so a
 // subresource of an attachment's texture bound in the pass is resolved too.
 func newRenderPassUsageScope(attachments *renderPassAttachmentScope) *passUsageScope {
-	scope := &passUsageScope{
+	return &passUsageScope{
 		buffers:     track.NewBufferUsageScope(),
 		textures:    attachments.scope,
-		textureRefs: make([]BindGroupTextureUse, 0, len(attachments.views)),
+		attachments: attachments,
 	}
-	for _, view := range attachments.views {
-		use := BindGroupTextureUse{Texture: view.Parent}
-		if resolveView := attachments.resolveView; resolveView != nil {
-			use.Resolve = func() hal.Texture { return resolveView(view) }
-		}
-		scope.textureRefs = append(scope.textureRefs, use)
-	}
-	return scope
 }
 
 // clear empties the scope for reuse by the next dispatch.
@@ -221,6 +218,11 @@ func (s *passUsageScope) resolveBuffer(index track.TrackerIndex, guard SnatchGua
 }
 
 func (s *passUsageScope) resolveTexture(index track.TrackerIndex, guard SnatchGuard) hal.Texture {
+	if s.attachments != nil {
+		if view := s.attachments.view(index); view != nil {
+			return s.attachments.resolveViewTexture(view, guard)
+		}
+	}
 	for _, use := range s.textureRefs {
 		if td := use.Texture.TrackingData(); td == nil || td.Index() != index {
 			continue
