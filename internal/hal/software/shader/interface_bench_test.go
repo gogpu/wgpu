@@ -2,7 +2,10 @@
 
 package shader
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // interfaceWGSL is a vertex shader with the interface of a typical mesh
 // draw: four @location inputs passed through to four @location outputs and
@@ -38,5 +41,51 @@ func BenchmarkExecuteInterface(b *testing.B) {
 		if _, err := m.ExecuteWithContext("vs_main", ctx); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// TestExecuteIntoMatchesExecute checks that ExecuteInto stores the same
+// outputs ExecuteWithContext returns, drops what the map held before, and
+// leaves it empty when the invocation is discarded.
+func TestExecuteIntoMatchesExecute(t *testing.T) {
+	m := compileNaga(t, interfaceWGSL)
+	inputs := make(map[uint32]Value)
+	for i, varID := range m.EntryPoints["vs_main"].InterfaceIDs {
+		if vi := m.Variables[varID]; vi != nil && vi.StorageClass == StorageClassInput {
+			inputs[varID] = m.InterfaceValue(varID, []float32{float32(i), 2, 3, 4})
+		}
+	}
+	ctx := &ExecutionContext{Inputs: inputs}
+	want, err := m.ExecuteWithContext("vs_main", ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := map[uint32]Value{0xFFFF: ValUint(7)}
+	if err := m.ExecuteInto("vs_main", ctx, outputs); err != nil {
+		t.Fatal(err)
+	}
+	if len(outputs) != len(want) {
+		t.Fatalf("ExecuteInto stored %d outputs, want %d (a stale entry kept?)", len(outputs), len(want))
+	}
+	for id, w := range want {
+		if got, ok := outputs[id]; !ok || !valueApproxEqual(got, w, 0) {
+			t.Errorf("output %d = %v, want %v", id, got, w)
+		}
+	}
+
+	discard := compileNaga(t, `
+@fragment
+fn fs_main(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    if p.x >= 0.0 { discard; }
+    return vec4f(1.0);
+}
+`)
+	outputs[0xFFFF] = ValUint(7)
+	err = discard.ExecuteInto("fs_main", &ExecutionContext{}, outputs)
+	if !errors.Is(err, ErrDiscarded) {
+		t.Fatalf("ExecuteInto = %v, want ErrDiscarded", err)
+	}
+	if len(outputs) != 0 {
+		t.Fatalf("a discarded invocation left %d outputs, want none", len(outputs))
 	}
 }
