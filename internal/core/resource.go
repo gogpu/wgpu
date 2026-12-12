@@ -499,6 +499,16 @@ func (d *Device) CreateBuffer(desc *gputypes.BufferDescriptor) (*Buffer, error) 
 		}
 	}
 
+	// 5b. A buffer mapped at creation is written through its mapping in whole
+	// 4-byte units, so its size must be a multiple of 4.
+	if desc.MappedAtCreation && desc.Size%4 != 0 {
+		return nil, &CreateBufferError{
+			Kind:          CreateBufferErrorUnalignedSize,
+			Label:         desc.Label,
+			RequestedSize: desc.Size,
+		}
+	}
+
 	// 5a. INDIRECT needs indirect execution; the indirect validation also
 	// reads the buffer as storage. Matches Rust wgpu-core
 	// device/resource.rs create_buffer (require_downlevel_flags).

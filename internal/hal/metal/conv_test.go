@@ -704,6 +704,29 @@ func TestIndexFormatToMTL(t *testing.T) {
 	}
 }
 
+// TestMTLVertexFormatValues pins constants to the values in Apple's
+// MTLVertexFormat enum: the symbolic checks of TestVertexFormatToMTL cannot
+// see a wrong value. UInt1010102Normalized was 40, which is Metal's signed
+// Int1010102Normalized.
+func TestMTLVertexFormatValues(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		got  MTLVertexFormat
+		want NSUInteger
+	}{
+		{"UChar4Normalized", MTLVertexFormatUChar4Normalized, 9},
+		{"Half2", MTLVertexFormatHalf2, 25},
+		{"Float4", MTLVertexFormatFloat4, 31},
+		{"UInt4", MTLVertexFormatUInt4, 39},
+		{"Int1010102Normalized", MTLVertexFormatInt1010102Normalized, 40},
+		{"UInt1010102Normalized", MTLVertexFormatUInt1010102Normalized, 41},
+	} {
+		if NSUInteger(tt.got) != tt.want {
+			t.Errorf("MTLVertexFormat%s = %d, want %d", tt.name, tt.got, tt.want)
+		}
+	}
+}
+
 // TestVertexFormatToMTL tests vertex format conversions.
 func TestVertexFormatToMTL(t *testing.T) {
 	tests := []struct {
@@ -781,6 +804,45 @@ func TestVertexStepModeToMTL(t *testing.T) {
 			got := vertexStepModeToMTL(tt.mode)
 			if got != tt.expect {
 				t.Errorf("vertexStepModeToMTL(%v) = %v, want %v", tt.mode, got, tt.expect)
+			}
+		})
+	}
+}
+
+func TestDepthClipModeToMTL(t *testing.T) {
+	if got := depthClipModeToMTL(false); got != MTLDepthClipModeClip {
+		t.Errorf("depthClipModeToMTL(false) = %v, want MTLDepthClipModeClip", got)
+	}
+	if got := depthClipModeToMTL(true); got != MTLDepthClipModeClamp {
+		t.Errorf("depthClipModeToMTL(true) = %v, want MTLDepthClipModeClamp", got)
+	}
+}
+
+func TestFixedSampleMask(t *testing.T) {
+	tests := []struct {
+		name string
+		ms   gputypes.MultisampleState
+		want uint32
+		none bool
+	}{
+		{"one sample", gputypes.MultisampleState{Count: 1, Mask: 0x1}, 0, true},
+		{"unset mask", gputypes.MultisampleState{Count: 4}, 0, true},
+		{"all ones", gputypes.MultisampleState{Count: 4, Mask: 0xFFFFFFFF}, 0, true},
+		{"every sample of 4", gputypes.MultisampleState{Count: 4, Mask: 0xF}, 0, true},
+		{"one sample of 4", gputypes.MultisampleState{Count: 4, Mask: 0x8}, 0x8, false},
+		{"two samples of 4", gputypes.MultisampleState{Count: 4, Mask: 0x3}, 0x3, false},
+		{"bits past the sample count", gputypes.MultisampleState{Count: 4, Mask: 0xF1}, 0x1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := fixedSampleMask(tt.ms)
+			switch {
+			case tt.none && got != nil:
+				t.Errorf("fixedSampleMask = %#x, want none", *got)
+			case !tt.none && got == nil:
+				t.Errorf("fixedSampleMask = none, want %#x", tt.want)
+			case !tt.none && *got != tt.want:
+				t.Errorf("fixedSampleMask = %#x, want %#x", *got, tt.want)
 			}
 		})
 	}

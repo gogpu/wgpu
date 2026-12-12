@@ -161,6 +161,7 @@ func (a *Adapter) open(requestedQueueFamily *uint32, requested gputypes.Features
 		maxDrawIndirectCount:       a.properties.Limits.MaxDrawIndirectCount,
 		supportsIncrementalPresent: hasIncrementalPresent,
 		supports2DViewsOf3D:        a.ext.has2DViewsOf3D(),
+		depthClipControl:           a.ext.depthClipControl(),
 		spirvOptions:               spirvOptions(a.properties.ApiVersion, a.ext),
 		subgroupStages:             a.ext.subgroupStages(),
 		depthStencil:               a.depthStencil,

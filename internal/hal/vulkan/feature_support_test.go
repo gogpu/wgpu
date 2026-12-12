@@ -187,3 +187,39 @@ func TestShaderF16Extensions(t *testing.T) {
 		}
 	}
 }
+
+// Depth is clamped to the viewport's range in every pipeline only where
+// clipping can stay on: the core depthClamp feature and
+// VK_EXT_depth_clip_enable's depthClipEnable. Both are then enabled at
+// device creation.
+func TestDepthClipControl(t *testing.T) {
+	supported := vk.PhysicalDeviceDepthClipEnableFeaturesEXT{DepthClipEnable: vk.Bool32(vk.True)}
+	for _, tc := range []struct {
+		name      string
+		clamp     bool
+		depthClip *vk.PhysicalDeviceDepthClipEnableFeaturesEXT
+		want      bool
+	}{
+		{"both", true, &supported, true},
+		{"no extension", true, nil, false},
+		{"extension without the feature", true, &vk.PhysicalDeviceDepthClipEnableFeaturesEXT{}, false},
+		{"no depthClamp", false, &supported, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &extendedFeatureSupport{apiVersion: vkMakeVersion(1, 2, 0), depthClip: tc.depthClip}
+			s.core.DepthClamp = boolToVk(tc.clamp)
+			if got := s.depthClipControl(); got != tc.want {
+				t.Fatalf("depthClipControl = %v, want %v", got, tc.want)
+			}
+			var chain deviceFeatureChain
+			_, exts := s.enable(&chain, 0, false)
+			enabled := false
+			for _, e := range exts {
+				enabled = enabled || e == extDepthClipEnable+"\x00"
+			}
+			if enabled != tc.want || (chain.depthClip.DepthClipEnable != 0) != tc.want {
+				t.Errorf("extension enabled %v, feature %d, want %v", enabled, chain.depthClip.DepthClipEnable, tc.want)
+			}
+		})
+	}
+}

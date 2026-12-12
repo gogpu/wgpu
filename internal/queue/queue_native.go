@@ -400,8 +400,10 @@ func (q *Queue) WriteBuffer(buffer *resource.Buffer, offset uint64, data []byte)
 	}
 
 	// 5. Write must not exceed buffer bounds.
-	// Rust: buffer_offset + buffer_size.get() > buffer.size
-	if offset+dataSize > buffer.Size() {
+	// Rust: buffer_offset + buffer_size.get() > buffer.size. Compared without
+	// the sum, which wraps for an offset near the top of uint64 and would let
+	// the write through.
+	if offset > buffer.Size() || dataSize > buffer.Size()-offset {
 		return fmt.Errorf("wgpu: WriteBuffer: offset %d + size %d exceeds buffer size %d", offset, dataSize, buffer.Size())
 	}
 

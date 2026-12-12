@@ -723,6 +723,11 @@ type RenderPassEncoder struct {
 	// firstVertex+i, so indexed and non-indexed draws share one rasterizer.
 	activeIndices []uint32
 
+	// activeRestarts, when non-nil, marks the draw positions of the current
+	// DrawIndexed call that hold the primitive restart value: no vertex is
+	// drawn there, and the strip starts again at the next position.
+	activeRestarts []bool
+
 	// Viewport and scissor state.
 	viewport    gputypes.Viewport
 	scissorRect [4]uint32 // x, y, w, h
@@ -972,14 +977,14 @@ func (r *RenderPassEncoder) drawIndexed(args gputypes.DrawIndexedArgs) {
 	if args.IndexCount == 0 || r.indexBuffer == nil {
 		return
 	}
-	indices := r.resolveIndices(args.IndexCount, args.FirstIndex, args.BaseVertex)
+	indices, restarts := r.resolveIndices(args.IndexCount, args.FirstIndex, args.BaseVertex)
 	if indices == nil {
 		return
 	}
 	hal.Logger().Debug("software: DrawIndexed", "indices", args.IndexCount, "instances", args.InstanceCount, "drawIndex", r.drawCount)
 
-	r.activeIndices = indices
-	defer func() { r.activeIndices = nil }()
+	r.activeIndices, r.activeRestarts = indices, restarts
+	defer func() { r.activeIndices, r.activeRestarts = nil, nil }()
 	// vertexCount == indexCount; firstVertex is unused because activeIndices
 	// supplies the per-position vertex index directly.
 	r.executeDraw(args.IndexCount, args.InstanceCount, 0, args.FirstInstance)
@@ -989,11 +994,18 @@ func (r *RenderPassEncoder) drawIndexed(args gputypes.DrawIndexedArgs) {
 // at firstIndex, honoring the index format (Uint16/Uint32) and the buffer
 // offset set by SetIndexBuffer, and adds baseVertex to each. Returns nil if the
 // requested range lies outside the buffer.
-func (r *RenderPassEncoder) resolveIndices(indexCount, firstIndex uint32, baseVertex int32) []uint32 {
+//
+// With a strip topology the largest value of the index format (0xFFFF or
+// 0xFFFFFFFF) is the primitive restart value (WebGPU "primitive restart"):
+// restarts, nil when the draw has none, marks the positions that hold it.
+func (r *RenderPassEncoder) resolveIndices(indexCount, firstIndex uint32, baseVertex int32) (out []uint32, restarts []bool) {
 	indexSize := uint64(2)
+	restartValue := uint32(0xFFFF)
 	if r.indexFormat == gputypes.IndexFormatUint32 {
 		indexSize = 4
+		restartValue = 0xFFFFFFFF
 	}
+	strip := r.pipeline != nil && r.pipeline.desc != nil && isStripTopology(r.pipeline.desc.Primitive.Topology)
 
 	r.indexBuffer.mu.RLock()
 	data := r.indexBuffer.data
@@ -1002,10 +1014,10 @@ func (r *RenderPassEncoder) resolveIndices(indexCount, firstIndex uint32, baseVe
 	start := r.indexOffset + uint64(firstIndex)*indexSize
 	end := start + uint64(indexCount)*indexSize
 	if end > uint64(len(data)) {
-		return nil
+		return nil, nil
 	}
 
-	out := make([]uint32, indexCount)
+	out = make([]uint32, indexCount)
 	for i := uint32(0); i < indexCount; i++ {
 		off := start + uint64(i)*indexSize
 		var idx uint32
@@ -1014,9 +1026,22 @@ func (r *RenderPassEncoder) resolveIndices(indexCount, firstIndex uint32, baseVe
 		} else {
 			idx = uint32(data[off]) | uint32(data[off+1])<<8
 		}
+		if strip && idx == restartValue {
+			if restarts == nil {
+				restarts = make([]bool, indexCount)
+			}
+			restarts[i] = true
+			continue
+		}
 		out[i] = uint32(int32(idx) + baseVertex)
 	}
-	return out
+	return out, restarts
+}
+
+// isRestart reports whether draw position pos of the current indexed draw
+// holds the primitive restart value.
+func (r *RenderPassEncoder) isRestart(pos uint32) bool {
+	return r.activeRestarts != nil && pos < uint32(len(r.activeRestarts)) && r.activeRestarts[pos]
 }
 
 // drawVertexIndex maps a sequential draw position to the vertex index to fetch.

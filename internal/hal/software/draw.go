@@ -33,18 +33,31 @@ func (r *RenderPassEncoder) executeDraw(vertexCount, instanceCount, firstVertex,
 	}
 	target := r.getTargetTexture()
 
-	// No vertex buffer bound — try fullscreen blit or SPIR-V shader path.
+	// A pipeline with a vertex stage runs it, whichever vertex buffer slots
+	// its layouts use and whatever else is bound. A stage the interpreter
+	// cannot run draws nothing: it never falls through to the paths below,
+	// which would read vertex buffer 0 as positions or blit a bound texture.
+	if r.pipeline.vertex != nil {
+		if !r.executeShaderDraw(w, h, vertexCount, instanceCount, firstVertex, firstInstance) {
+			hal.Logger().Warn("software: draw skipped, the vertex stage could not run",
+				"pipeline", r.pipeline.desc.Label, "drawIndex", r.drawCount)
+			if !r.cleared {
+				r.applyClear()
+			}
+		}
+		return
+	}
+
+	// The paths below serve only a pipeline without a vertex module, which
+	// core rejects (CreateRenderPipelineErrorMissingVertexModule): HAL-level
+	// callers such as this package's tests reach them.
+	//
+	// No vertex stage and no vertex buffer bound: the fullscreen blit.
 	if r.vertexBufs[0].buffer == nil {
 		if target != nil && r.executeFullscreenBlit(target) {
 			hal.Logger().Debug("software: executeDraw → Tier 0 blit (fast memcpy)",
 				"width", target.width, "height", target.height)
 			r.cleared = true
-			return
-		}
-
-		if r.executeSPIRVDraw(w, h, vertexCount, instanceCount, firstVertex, firstInstance) {
-			hal.Logger().Debug("software: executeDraw → SPIR-V path (no VB)",
-				"vertices", vertexCount)
 			return
 		}
 		if !r.cleared {
@@ -58,7 +71,7 @@ func (r *RenderPassEncoder) executeDraw(vertexCount, instanceCount, firstVertex,
 	if !r.cleared {
 		r.applyClear()
 	}
-	r.executeVertexDraw(target, w, h, vertexCount, instanceCount, firstVertex, firstInstance)
+	r.executeVertexDraw(target, w, h, vertexCount, firstVertex)
 }
 
 // renderExtent returns the size of the pass's render area: the size of its
@@ -374,20 +387,14 @@ func (r *RenderPassEncoder) findBoundTexture() *TextureView {
 	return nil
 }
 
-// executeVertexDraw performs vertex fetch, viewport transform, and triangle rasterization.
-// Supports instanced rendering and TriangleStrip topology.
-// When the pipeline has a SPIR-V vertex shader, the shader is executed per-vertex
-// with both @builtin and @location inputs, and the output @location attributes
-// are used for per-vertex color interpolation.
-func (r *RenderPassEncoder) executeVertexDraw(target *Texture, w, h int, vertexCount, instanceCount, firstVertex, firstInstance uint32) {
+// executeVertexDraw draws a pipeline without a vertex stage (a module with
+// no source): the positions are read from vertex buffer 0 as NDC.
+func (r *RenderPassEncoder) executeVertexDraw(target *Texture, w, h int, vertexCount, firstVertex uint32) {
 	if r.pipeline.desc == nil {
 		return
 	}
-
 	layouts := r.pipeline.desc.Vertex.Buffers
 	if len(layouts) == 0 {
-		// No vertex buffer layouts -- this draw was already handled by
-		// executeSPIRVDraw in executeDraw. Nothing more to do.
 		return
 	}
 
@@ -395,13 +402,7 @@ func (r *RenderPassEncoder) executeVertexDraw(target *Texture, w, h int, vertexC
 	r.configureRasterPipeline(pipe)
 	targets := r.routeColorOutput(pipe)
 
-	// Attempt SPIR-V vertex shader path (handles @builtin + @location inputs
-	// and per-vertex output attributes for interpolation).
-	triangles := r.fetchTrianglesSPIRV(layouts, vertexCount, instanceCount, firstVertex, firstInstance, w, h)
-	if triangles == nil {
-		// Fallback: raw vertex buffer fetch (non-SPIR-V path, single instance only).
-		triangles = r.fetchTriangles(layouts, vertexCount, firstVertex, w, h)
-	}
+	triangles := r.fetchTriangles(layouts, vertexCount, firstVertex, w, h)
 
 	// Tier 1 fast-path: fullscreen textured quad → direct memcpy (#241).
 	if r.tryFullscreenBlit(triangles, target, w, h) {
@@ -456,10 +457,6 @@ func (r *RenderPassEncoder) fetchTriangles(
 	vertexCount, firstVertex uint32,
 	targetW, targetH int,
 ) []raster.Triangle {
-	if vertexCount < 3 {
-		return nil
-	}
-
 	layout := layouts[0]
 	vb := r.vertexBufs[0]
 	if vb.buffer == nil {
@@ -489,8 +486,15 @@ func (r *RenderPassEncoder) fetchTriangles(
 	}
 
 	// Read all vertices.
+	asm := r.newPrimitiveAssembler(targetW, targetH, varyingMasks{})
+	var triangles []raster.Triangle
 	vertices := make([]raster.ClipSpaceVertex, 0, vertexCount)
 	for i := uint32(0); i < vertexCount; i++ {
+		if r.isRestart(i) {
+			triangles = asm.assemble(triangles, vertices)
+			vertices = vertices[:0]
+			continue
+		}
 		vi := r.drawVertexIndex(firstVertex, i)
 		base := vb.offset + uint64(vi)*stride
 
@@ -517,306 +521,7 @@ func (r *RenderPassEncoder) fetchTriangles(
 		vertices = append(vertices, sv)
 	}
 
-	asm := r.newPrimitiveAssembler(targetW, targetH, varyingMasks{})
-	return asm.assemble(nil, vertices)
-}
-
-// fetchTrianglesSPIRV executes the SPIR-V vertex shader per-vertex with both
-// @builtin inputs (vertex_index, instance_index) and @location inputs from
-// vertex buffers, collecting output @location attributes for interpolation.
-// Supports instanced rendering and TriangleStrip topology.
-// Returns nil if no SPIR-V module is available (caller falls back to fetchTriangles).
-func (r *RenderPassEncoder) fetchTrianglesSPIRV(
-	layouts []gputypes.VertexBufferLayout,
-	vertexCount, instanceCount, firstVertex, firstInstance uint32,
-	targetW, targetH int,
-) []raster.Triangle {
-	if r.pipeline.desc == nil {
-		return nil
-	}
-
-	// Get the vertex shader module. It is nil only when the module has no
-	// source (the callback paths): a module that fails to compile or parse
-	// fails CreateRenderPipeline. The check stays as a defense.
-	parsed := r.pipeline.vertex
-	if parsed == nil {
-		return nil
-	}
-
-	// Find vertex entry point.
-	vsEntry := r.pipeline.desc.Vertex.EntryPoint
-	ep, ok := parsed.EntryPoints[vsEntry]
-	if !ok || ep.ExecutionModel != shader.ExecutionModelVertex {
-		return nil
-	}
-
-	// Classify interface variables: identify builtins and location I/O.
-	var vertexIndexVarID, instanceIndexVarID, positionVarID uint32
-	hasVertexIndex, hasInstanceIndex, hasPosition := false, false, false
-
-	// locationInputVars: shader location -> variable ID for @location inputs.
-	type locationVar struct {
-		varID    uint32
-		location int
-	}
-	var locationInputs []locationVar
-	var locationOutputs []locationVar
-
-	for _, varID := range ep.InterfaceIDs {
-		vi, exists := parsed.Variables[varID]
-		if !exists {
-			continue
-		}
-		builtIn := parsed.GetBuiltIn(varID)
-		loc := parsed.GetLocation(varID)
-
-		switch {
-		case vi.StorageClass == shader.StorageClassInput && builtIn == shader.BuiltInVertexIndex:
-			vertexIndexVarID = varID
-			hasVertexIndex = true
-		case vi.StorageClass == shader.StorageClassInput && builtIn == shader.BuiltInInstanceIndex:
-			instanceIndexVarID = varID
-			hasInstanceIndex = true
-		case vi.StorageClass == shader.StorageClassOutput && builtIn == shader.BuiltInPosition:
-			positionVarID = varID
-			hasPosition = true
-		case vi.StorageClass == shader.StorageClassInput && loc >= 0:
-			locationInputs = append(locationInputs, locationVar{varID: varID, location: loc})
-		case vi.StorageClass == shader.StorageClassOutput && loc >= 0:
-			locationOutputs = append(locationOutputs, locationVar{varID: varID, location: loc})
-		}
-	}
-
-	if !hasPosition {
-		return nil
-	}
-
-	// Build execution context with bind group resources.
-	ctx := r.buildExecutionContext()
-
-	// Pre-snapshot all vertex buffer data under locks.
-	type bufSnapshot struct {
-		data   []byte
-		offset uint64
-	}
-	var bufSnaps [8]bufSnapshot
-	for i := range r.vertexBufs {
-		if r.vertexBufs[i].buffer != nil {
-			r.vertexBufs[i].buffer.mu.RLock()
-			bufSnaps[i] = bufSnapshot{
-				data:   r.vertexBufs[i].buffer.data,
-				offset: r.vertexBufs[i].offset,
-			}
-			r.vertexBufs[i].buffer.mu.RUnlock()
-		}
-	}
-
-	// Map shader locations to vertex buffer layout attributes for vertex fetch.
-	// Build a lookup: shaderLocation -> (bufferSlot, attribute, layout).
-	type attrBinding struct {
-		slot   int
-		attr   gputypes.VertexAttribute
-		layout gputypes.VertexBufferLayout
-	}
-	attrMap := make(map[int]attrBinding)
-	for slot, layout := range layouts {
-		for _, attr := range layout.Attributes {
-			attrMap[int(attr.ShaderLocation)] = attrBinding{
-				slot:   slot,
-				attr:   attr,
-				layout: layout,
-			}
-		}
-	}
-
-	// Execute vertex shader for each (instance, vertex) pair.
-	var allTriangles []raster.Triangle
-	asm := r.newPrimitiveAssembler(targetW, targetH, r.interpolationMasks())
-
-	for inst := uint32(0); inst < instanceCount; inst++ {
-		instanceID := firstInstance + inst
-
-		vertices := make([]raster.ClipSpaceVertex, 0, vertexCount)
-		for vert := uint32(0); vert < vertexCount; vert++ {
-			vertexID := r.drawVertexIndex(firstVertex, vert)
-
-			// Build input map for this invocation.
-			inputs := make(map[uint32]shader.Value)
-			if hasVertexIndex {
-				inputs[vertexIndexVarID] = shader.ValUint(vertexID)
-			}
-			if hasInstanceIndex {
-				inputs[instanceIndexVarID] = shader.ValUint(instanceID)
-			}
-
-			// Populate @location inputs from vertex buffer data.
-			for _, li := range locationInputs {
-				ab, found := attrMap[li.location]
-				if !found {
-					continue
-				}
-				snap := bufSnaps[ab.slot]
-				if snap.data == nil {
-					continue
-				}
-				// Determine which index drives this buffer based on step mode.
-				// arrayStride 0 is WebGPU's broadcast: every vertex and
-				// instance reads element 0, so the index drops out.
-				var idx uint32
-				if ab.layout.StepMode == gputypes.VertexStepModeInstance {
-					idx = instanceID
-				} else {
-					idx = vertexID
-				}
-				base := snap.offset + uint64(idx)*ab.layout.ArrayStride
-				vals := readVertexAttribute(snap.data, base+ab.attr.Offset, ab.attr.Format)
-				if vals == nil {
-					continue
-				}
-
-				// Convert by the input variable's type: an integer
-				// attribute's lanes are its words' bits.
-				inputs[li.varID] = parsed.InterfaceValue(li.varID, vals)
-			}
-
-			// Execute vertex shader.
-			ctx.Inputs = inputs
-			outputs, err := parsed.ExecuteWithContext(vsEntry, ctx)
-			if err != nil {
-				hal.Logger().Debug("software: SPIR-V vertex shader failed",
-					"vertex", vertexID, "instance", instanceID, "error", err)
-				return nil
-			}
-
-			// Extract position.
-			posVal, posOK := outputs[positionVarID]
-			if !posOK {
-				return nil
-			}
-			sv := raster.ClipSpaceVertex{Position: shader.Vec4ToFloat32(posVal)}
-
-			// Collect @location outputs as interpolated attributes (sorted by location).
-			// These become per-vertex colors/UVs for the rasterizer.
-			if len(locationOutputs) > 0 {
-				for _, lo := range locationOutputs {
-					outVal, outOK := outputs[lo.varID]
-					if !outOK {
-						continue
-					}
-					sv.Attributes = shader.AppendInterfaceLanes(sv.Attributes, outVal)
-				}
-				// Pad to at least 4 components (RGBA) for DrawTrianglesInterpolated.
-				for len(sv.Attributes) < 4 {
-					sv.Attributes = append(sv.Attributes, 1.0)
-				}
-			}
-
-			vertices = append(vertices, sv)
-		}
-
-		allTriangles = asm.assemble(allTriangles, vertices)
-	}
-
-	return allTriangles
-}
-
-// primitiveAssembler turns the clip-space vertices of a draw into the screen
-// triangles the rasterizer takes: it groups them by the pipeline's topology,
-// clips every primitive in clip space and maps it through the pass's
-// viewport. Every draw path (vertex buffers or not, any fragment path)
-// assembles through it, so clipping and the transform exist once.
-type primitiveAssembler struct {
-	topology gputypes.PrimitiveTopology
-	masks    varyingMasks
-	xf       raster.ViewportTransform
-	clip     raster.Clipper
-}
-
-// varyingMasks are raster.Triangle.Flat and NoPerspective of every triangle
-// of a draw (interpolationMasks).
-type varyingMasks struct {
-	flat, linear uint64
-}
-
-// newPrimitiveAssembler returns the assembler of the current pipeline and
-// viewport for a w x h render area, whose varyings interpolate as masks
-// says.
-func (r *RenderPassEncoder) newPrimitiveAssembler(w, h int, masks varyingMasks) primitiveAssembler {
-	a := primitiveAssembler{
-		topology: gputypes.PrimitiveTopologyTriangleList,
-		masks:    masks,
-		xf:       r.viewportTransform(w, h),
-	}
-	a.clip = raster.NewClipper(&a.xf, w, h, masks.flat, masks.linear)
-	if r.pipeline != nil && r.pipeline.desc != nil {
-		a.topology = r.pipeline.desc.Primitive.Topology
-	}
-	return a
-}
-
-// viewportTransform returns the pass's viewport: the last SetViewport, or
-// the whole w x h render area with depth 0..1 when none was set (WebGPU
-// beginRenderPass default).
-func (r *RenderPassEncoder) viewportTransform(w, h int) raster.ViewportTransform {
-	if !r.hasViewport {
-		return raster.FullViewport(w, h)
-	}
-	vp := r.viewport
-	return raster.ViewportTransform{
-		X: vp.X, Y: vp.Y, Width: vp.Width, Height: vp.Height,
-		MinDepth: vp.MinDepth, MaxDepth: vp.MaxDepth,
-	}
-}
-
-// assemble appends the triangles of vertices to dst. V0 of every triangle is
-// its provoking vertex, the first vertex of the primitive (WebGPU "flat"
-// interpolation), and a.flat marks the attributes the rasterizer copies from
-// it.
-func (a *primitiveAssembler) assemble(dst []raster.Triangle, vertices []raster.ClipSpaceVertex) []raster.Triangle {
-	if len(vertices) < 3 {
-		return dst
-	}
-	switch a.topology {
-	case gputypes.PrimitiveTopologyTriangleStrip:
-		// TriangleStrip: N vertices produce N-2 triangles. Triangle i is
-		// (i, i+1, i+2) for even i and (i+1, i, i+2) for odd i, to keep the
-		// winding; the odd one is stored rotated as (i, i+2, i+1), the same
-		// winding with vertex i, its provoking vertex, first.
-		triCount := len(vertices) - 2
-		dst = slices.Grow(dst, triCount)
-		for i := 0; i < triCount; i++ {
-			if i%2 == 0 {
-				dst = a.emit(dst, &vertices[i], &vertices[i+1], &vertices[i+2])
-			} else {
-				dst = a.emit(dst, &vertices[i], &vertices[i+2], &vertices[i+1])
-			}
-		}
-	default: // TriangleList
-		triCount := len(vertices) / 3
-		dst = slices.Grow(dst, triCount)
-		for i := 0; i < triCount; i++ {
-			dst = a.emit(dst, &vertices[i*3], &vertices[i*3+1], &vertices[i*3+2])
-		}
-	}
-	return dst
-}
-
-// emit appends the visible part of the triangle (v0, v1, v2), v0 provoking,
-// in screen space: none, the triangle itself, or a fan over the clipped
-// polygon. The fan keeps the winding, and its center, the polygon's first
-// vertex, carries the provoking vertex's flat attributes (Clipper.Clip).
-func (a *primitiveAssembler) emit(dst []raster.Triangle, v0, v1, v2 *raster.ClipSpaceVertex) []raster.Triangle {
-	poly := a.clip.Clip(v0, v1, v2)
-	for i := 2; i < len(poly); i++ {
-		dst = append(dst, raster.Triangle{
-			V0:            a.xf.Project(&poly[0]),
-			V1:            a.xf.Project(&poly[i-1]),
-			V2:            a.xf.Project(&poly[i]),
-			Flat:          a.masks.flat,
-			NoPerspective: a.masks.linear,
-		})
-	}
-	return dst
+	return asm.assemble(triangles, vertices)
 }
 
 // interpolationMasks returns the attribute lanes the rasterizer must not
@@ -1136,26 +841,81 @@ func readVertexAttribute(data []byte, offset uint64, format gputypes.VertexForma
 			math.Float32frombits(binary.LittleEndian.Uint32(d[8:])),
 			math.Float32frombits(binary.LittleEndian.Uint32(d[12:])),
 		}
-
-	case gputypes.VertexFormatUnorm8x4:
-		if len(d) < 4 {
-			return nil
-		}
-		return []float32{
-			float32(d[0]) / 255.0,
-			float32(d[1]) / 255.0,
-			float32(d[2]) / 255.0,
-			float32(d[3]) / 255.0,
-		}
-
-	default:
-		// Unsupported format, return zeros based on format size.
-		n := int(format.Size() / 4)
-		if n == 0 {
-			n = 1
-		}
-		return make([]float32, n)
 	}
+	return readNormVertexAttribute(d, format)
+}
+
+// readNormVertexAttribute reads an attribute of a normalized, half-float or
+// packed format as float lanes; nil for a format it does not know or data
+// too short for it.
+func readNormVertexAttribute(d []byte, format gputypes.VertexFormat) []float32 {
+	if uint64(len(d)) < format.Size() {
+		return nil
+	}
+	u8 := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = float32(d[i]) / 255
+		}
+		return out
+	}
+	s8 := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = max(float32(int8(d[i]))/127, -1)
+		}
+		return out
+	}
+	u16 := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = float32(binary.LittleEndian.Uint16(d[2*i:])) / 65535
+		}
+		return out
+	}
+	s16 := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = max(float32(int16(binary.LittleEndian.Uint16(d[2*i:])))/32767, -1)
+		}
+		return out
+	}
+	f16 := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = shader.HalfToFloat32(binary.LittleEndian.Uint16(d[2*i:]))
+		}
+		return out
+	}
+	switch format {
+	case gputypes.VertexFormatUnorm8x2:
+		return u8(2)
+	case gputypes.VertexFormatUnorm8x4:
+		return u8(4)
+	case gputypes.VertexFormatSnorm8x2:
+		return s8(2)
+	case gputypes.VertexFormatSnorm8x4:
+		return s8(4)
+	case gputypes.VertexFormatUnorm16x2:
+		return u16(2)
+	case gputypes.VertexFormatUnorm16x4:
+		return u16(4)
+	case gputypes.VertexFormatSnorm16x2:
+		return s16(2)
+	case gputypes.VertexFormatSnorm16x4:
+		return s16(4)
+	case gputypes.VertexFormatFloat16x2:
+		return f16(2)
+	case gputypes.VertexFormatFloat16x4:
+		return f16(4)
+	case gputypes.VertexFormatUnorm1010102:
+		w := binary.LittleEndian.Uint32(d)
+		return []float32{
+			float32(w&1023) / 1023, float32(w>>10&1023) / 1023,
+			float32(w>>20&1023) / 1023, float32(w>>30) / 3,
+		}
+	}
+	return nil
 }
 
 // hasVertexColors returns true if the vertex layout has color-like attributes
@@ -1214,167 +974,6 @@ func (r *RenderPassEncoder) resolveFragmentColor() [4]float32 {
 	}
 
 	return [4]float32{1, 1, 1, 1} // Default: white.
-}
-
-// executeSPIRVDraw handles draws where vertex positions come from SPIR-V
-// shader execution with no vertex buffers bound (e.g. @builtin(vertex_index)
-// triangle). Populates the interpreter's ExecutionContext with bind group
-// resources (uniform buffers, textures, samplers) so shaders can access them.
-// Returns true if the draw was handled, false if no SPIR-V module is available.
-// spirvDrawSetup holds the parsed vertex shader state needed by executeSPIRVDraw.
-type spirvDrawSetup struct {
-	parsed             *shader.Module
-	vsEntry            string
-	vertexIndexVarID   uint32
-	instanceIndexVarID uint32
-	positionVarID      uint32
-	hasInstanceIndex   bool
-	locationOutputs    []locationVar
-}
-
-type locationVar struct {
-	varID    uint32
-	location int
-}
-
-// prepareSPIRVDraw validates the pipeline and resolves vertex shader interface variables.
-func (r *RenderPassEncoder) prepareSPIRVDraw() *spirvDrawSetup {
-	if r.pipeline == nil || r.pipeline.desc == nil {
-		return nil
-	}
-	// nil only for a module with no source; a failed compile or parse fails
-	// CreateRenderPipeline (stageModule). The check stays as a defense.
-	parsed := r.pipeline.vertex
-	if parsed == nil {
-		return nil
-	}
-	vsEntry := r.pipeline.desc.Vertex.EntryPoint
-	ep, ok := parsed.EntryPoints[vsEntry]
-	if !ok || ep.ExecutionModel != shader.ExecutionModelVertex {
-		return nil
-	}
-
-	s := &spirvDrawSetup{parsed: parsed, vsEntry: vsEntry}
-	var hasVertexIndex, hasPosition bool
-
-	for _, varID := range ep.InterfaceIDs {
-		vi, exists := parsed.Variables[varID]
-		if !exists {
-			continue
-		}
-		builtIn := parsed.GetBuiltIn(varID)
-		loc := parsed.GetLocation(varID)
-
-		switch {
-		case vi.StorageClass == shader.StorageClassInput && builtIn == shader.BuiltInVertexIndex:
-			s.vertexIndexVarID = varID
-			hasVertexIndex = true
-		case vi.StorageClass == shader.StorageClassInput && builtIn == shader.BuiltInInstanceIndex:
-			s.instanceIndexVarID = varID
-			s.hasInstanceIndex = true
-		case vi.StorageClass == shader.StorageClassOutput && builtIn == shader.BuiltInPosition:
-			s.positionVarID = varID
-			hasPosition = true
-		case vi.StorageClass == shader.StorageClassOutput && loc >= 0:
-			s.locationOutputs = append(s.locationOutputs, locationVar{varID: varID, location: loc})
-		}
-	}
-	if !hasVertexIndex || !hasPosition {
-		return nil
-	}
-	return s
-}
-
-func (r *RenderPassEncoder) executeSPIRVDraw(w, h int, vertexCount, instanceCount, firstVertex, firstInstance uint32) bool {
-	s := r.prepareSPIRVDraw()
-	if s == nil {
-		return false
-	}
-
-	ctx := r.buildExecutionContext()
-
-	if !r.cleared {
-		r.applyClear()
-	}
-
-	pipe := r.rasterPipeline(w, h)
-	r.configureRasterPipeline(pipe)
-	targets := r.routeColorOutput(pipe)
-
-	var allTriangles []raster.Triangle
-	hasLocOutputs := len(s.locationOutputs) > 0
-	asm := r.newPrimitiveAssembler(w, h, r.interpolationMasks())
-
-	for inst := uint32(0); inst < instanceCount; inst++ {
-		instanceID := firstInstance + inst
-
-		vertices := make([]raster.ClipSpaceVertex, 0, vertexCount)
-		for vert := uint32(0); vert < vertexCount; vert++ {
-			vertexID := r.drawVertexIndex(firstVertex, vert)
-
-			inputs := map[uint32]shader.Value{
-				s.vertexIndexVarID: shader.ValUint(vertexID),
-			}
-			if s.hasInstanceIndex {
-				inputs[s.instanceIndexVarID] = shader.ValUint(instanceID)
-			}
-
-			ctx.Inputs = inputs
-			outputs, err := s.parsed.ExecuteWithContext(s.vsEntry, ctx)
-			if err != nil {
-				return false
-			}
-
-			posVal, posOK := outputs[s.positionVarID]
-			if !posOK {
-				return false
-			}
-			sv := raster.ClipSpaceVertex{Position: shader.Vec4ToFloat32(posVal)}
-
-			if hasLocOutputs {
-				for _, lo := range s.locationOutputs {
-					if outVal, outOK := outputs[lo.varID]; outOK {
-						sv.Attributes = shader.AppendInterfaceLanes(sv.Attributes, outVal)
-					}
-				}
-				for len(sv.Attributes) < 4 {
-					sv.Attributes = append(sv.Attributes, 1.0)
-				}
-			}
-
-			vertices = append(vertices, sv)
-		}
-
-		allTriangles = asm.assemble(allTriangles, vertices)
-	}
-
-	// A shader with derivatives or implicit-LOD samples runs in quads.
-	if r.drawQuads(pipe, allTriangles, targets) {
-		return true
-	}
-
-	// MRT path for SPIR-V draws with multiple color attachments.
-	if r.hasMRT() {
-		if mrtFunc, mayDiscard := r.buildMRTFragmentShaderFunc(); mrtFunc != nil {
-			pipe.DrawTrianglesWithMRTShader(allTriangles, mrtFunc, writeMRTLocations(targets), mayDiscard)
-			return true
-		}
-	}
-
-	// A fragment shader that reads any per-fragment input (an interpolated
-	// @location or a builtin such as the position) runs per pixel; one that
-	// reads none gives the same result everywhere and runs once.
-	switch fragFunc, mayDiscard := r.buildFragmentShaderFunc(); {
-	case fragFunc != nil:
-		pipe.DrawTrianglesWithFragmentShader(allTriangles, fragFunc, mayDiscard)
-	case hasLocOutputs && r.pipeline.fragment == nil:
-		pipe.DrawTrianglesInterpolated(allTriangles)
-	default:
-		if color, discard := r.executeSPIRVFragment(); !discard {
-			pipe.DrawTriangles(allTriangles, color)
-		}
-	}
-	return true
 }
 
 // executeSPIRVFragment runs the fragment shader entry point to get a color.
@@ -1521,6 +1120,11 @@ func (r *RenderPassEncoder) fragmentInterfaceOf() (fragmentInterface, bool) {
 			}
 		}
 	}
+	// By ascending location: the order of the interpolated attributes
+	// (varyingLayout), whatever order either stage declares them in.
+	slices.SortStableFunc(fi.locationInputs, func(a, b fragmentLocationVar) int {
+		return a.location - b.location
+	})
 	return fi, true
 }
 
@@ -1534,8 +1138,9 @@ func (fi *fragmentInterface) inputWidth(varID uint32) int {
 }
 
 // inputs builds the input values of one fragment invocation. Interpolated
-// attributes are the flat concatenation of the vertex @location outputs in
-// location order; they are handed back by component count and converted by
+// attributes are the flat concatenation of the fragment's @location inputs in
+// location order, each fed by the vertex output of that location
+// (varyingLayout); they are handed back by component count and converted by
 // each input's type (shader.Module.InterfaceValue). The position builtin is
 // the pixel center in framebuffer coordinates, the depth and 1/w.
 func (fi *fragmentInterface) inputs(frag *raster.Fragment) map[uint32]shader.Value {
@@ -1585,6 +1190,7 @@ func (r *RenderPassEncoder) buildQuadShaderFunc() (raster.QuadShaderFunc, bool) 
 
 	ctx := r.buildExecutionContext()
 	kinds := r.colorKinds()
+	a2c := r.alphaToCoverageSamples()
 
 	// One set of input and output maps and color slices for the whole draw:
 	// the raster reads a quad's colors before it runs the next quad.
@@ -1617,8 +1223,20 @@ func (r *RenderPassEncoder) buildQuadShaderFunc() (raster.QuadShaderFunc, bool) 
 				}
 			}
 		}
-		return &colors, sq.Discarded
-	}, r.pipeline.fragmentMayDiscard
+		discarded := sq.Discarded
+		if a2c != 0 {
+			// Alpha to coverage: a lane keeps the samples its location 0
+			// alpha selects, and one left with none writes nothing.
+			for lane := range colors {
+				frag := &q.Frags[lane]
+				frag.Coverage &= alphaCoverage(colors[lane][0][3], a2c)
+				if frag.Coverage == 0 {
+					discarded |= 1 << lane
+				}
+			}
+		}
+		return &colors, discarded
+	}, r.pipeline.fragmentMayDiscard || a2c != 0
 }
 
 // drawQuads draws triangles through buildQuadShaderFunc and reports true,
@@ -1662,6 +1280,7 @@ func (r *RenderPassEncoder) buildFragmentShaderFunc() (raster.FragmentShaderFunc
 	// Build execution context with bind group resources (uniform buffers, textures, etc.).
 	ctx := r.buildExecutionContext()
 	kind := colorKindOf(r.colorFormat(0))
+	a2c := r.alphaToCoverageSamples()
 
 	return func(frag *raster.Fragment) ([4]float32, bool) {
 		ctx.Inputs = fi.inputs(frag)
@@ -1677,8 +1296,15 @@ func (r *RenderPassEncoder) buildFragmentShaderFunc() (raster.FragmentShaderFunc
 		if !ok {
 			return [4]float32{1, 1, 1, 1}, false
 		}
-		return fragmentColor(colorVal, kind), false
-	}, r.pipeline.fragmentMayDiscard
+		color := fragmentColor(colorVal, kind)
+		if a2c != 0 {
+			// Alpha to coverage: the fragment keeps the samples its alpha
+			// selects; with none left it writes nothing, depth included.
+			frag.Coverage &= alphaCoverage(color[3], a2c)
+			return color, frag.Coverage == 0
+		}
+		return color, false
+	}, r.pipeline.fragmentMayDiscard || a2c != 0
 }
 
 // buildMRTFragmentShaderFunc creates a raster.MRTFragmentShaderFunc that executes
@@ -1686,12 +1312,13 @@ func (r *RenderPassEncoder) buildFragmentShaderFunc() (raster.FragmentShaderFunc
 // outputs, supporting Multiple Render Targets. The returned slice is indexed by
 // location number (0..N).
 //
-// Returns nil, as buildFragmentShaderFunc does, when the shader reads no
-// per-fragment input or has no @location output. The second result reports
-// whether the shader may discard.
+// A shader that reads no per-fragment input gives every fragment the same
+// colors: it runs once, here, and the function returns that result. Returns
+// nil when the shader has no @location output. The second result reports
+// whether a fragment may be discarded.
 func (r *RenderPassEncoder) buildMRTFragmentShaderFunc() (raster.MRTFragmentShaderFunc, bool) {
 	fi, ok := r.fragmentInterfaceOf()
-	if !ok || !fi.hasInputs || len(fi.outputs) == 0 {
+	if !ok || len(fi.outputs) == 0 {
 		return nil, false
 	}
 
@@ -1706,34 +1333,58 @@ func (r *RenderPassEncoder) buildMRTFragmentShaderFunc() (raster.MRTFragmentShad
 
 	ctx := r.buildExecutionContext()
 	kinds := r.colorKinds()
+	a2c := r.alphaToCoverageSamples()
 
-	return func(frag *raster.Fragment) ([][4]float32, bool) {
-		ctx.Inputs = fi.inputs(frag)
+	// shade runs the shader with ctx's inputs and returns the colors by
+	// location.
+	shade := func() ([][4]float32, bool) {
 		outputs, err := fi.parsed.ExecuteWithContext(fi.entry, ctx)
 		if errors.Is(err, shader.ErrDiscarded) {
 			return nil, true
 		}
+		result := make([][4]float32, numOutputs)
 		if err != nil {
 			// On error, return white for all targets.
-			result := make([][4]float32, numOutputs)
 			for i := range result {
 				result[i] = [4]float32{1, 1, 1, 1}
 			}
 			return result, false
 		}
-
-		// Collect outputs by location.
-		result := make([][4]float32, numOutputs)
 		for _, lo := range fi.outputs {
-			colorVal, ok := outputs[lo.varID]
-			if !ok {
-				result[lo.location] = [4]float32{0, 0, 0, 0}
-				continue
+			if colorVal, ok := outputs[lo.varID]; ok {
+				result[lo.location] = fragmentColor(colorVal, kindAt(kinds, lo.location))
 			}
-			result[lo.location] = fragmentColor(colorVal, kindAt(kinds, lo.location))
 		}
 		return result, false
-	}, r.pipeline.fragmentMayDiscard
+	}
+	// cover applies alpha to coverage to a shaded fragment.
+	cover := func(frag *raster.Fragment, colors [][4]float32) bool {
+		if a2c == 0 {
+			return false
+		}
+		frag.Coverage &= alphaCoverage(colors[0][3], a2c)
+		return frag.Coverage == 0
+	}
+
+	if !fi.hasInputs {
+		ctx.Inputs = nil
+		colors, discard := shade()
+		return func(frag *raster.Fragment) ([][4]float32, bool) {
+			if discard {
+				return nil, true
+			}
+			return colors, cover(frag, colors)
+		}, discard || a2c != 0
+	}
+
+	return func(frag *raster.Fragment) ([][4]float32, bool) {
+		ctx.Inputs = fi.inputs(frag)
+		colors, discard := shade()
+		if discard {
+			return nil, true
+		}
+		return colors, cover(frag, colors)
+	}, r.pipeline.fragmentMayDiscard || a2c != 0
 }
 
 // clampBlitBounds narrows blit iteration bounds to the scissor rectangle.
@@ -1800,7 +1451,11 @@ func (r *RenderPassEncoder) configureRasterPipeline(pipe *raster.Pipeline) {
 	// Face culling. Set before the DepthStencil early return below: a
 	// pipeline without depth/stencil culls too (P1-SW-014 — the raster
 	// pipeline stayed at CullNone for every draw).
-	pipe.SetCullMode(convertCullMode(r.pipeline.desc.Primitive.CullMode))
+	// Points and lines have no facing: they are never culled.
+	triangles := isTriangleTopology(r.pipeline.desc.Primitive.Topology)
+	if triangles {
+		pipe.SetCullMode(convertCullMode(r.pipeline.desc.Primitive.CullMode))
+	}
 	pipe.SetFrontFace(convertFrontFace(r.pipeline.desc.Primitive.FrontFace))
 
 	// Coverage is tested at the pipeline's samples, under its mask (only
@@ -1829,6 +1484,13 @@ func (r *RenderPassEncoder) configureRasterPipeline(pipe *raster.Pipeline) {
 		ds.DepthCompare != gputypes.CompareFunctionAlways
 	pipe.SetDepthTest(depthEnabled, depthCompare)
 	pipe.SetDepthWrite(ds.DepthWriteEnabled)
+
+	// Depth bias moves the depth of a triangle's fragments
+	// (primitiveAssembler.applyDepthBias); the result is clamped to the
+	// viewport's depth range.
+	if triangles && hasDepthBias(ds) {
+		pipe.SetDepthClamp(min(xf.MinDepth, xf.MaxDepth), max(xf.MinDepth, xf.MaxDepth))
+	}
 
 	// Stencil: front-facing triangles use stencilFront, back-facing ones
 	// stencilBack (index.bs "stencil test"). The test runs when either face is

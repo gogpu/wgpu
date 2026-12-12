@@ -676,6 +676,14 @@ type librarySpec struct {
 	stage      ir.ShaderStage
 	entryPoint string
 	constants  map[string]float64
+	// sampleMask is the pipeline's sample mask for a fragment stage that has
+	// to apply it itself (fixedSampleMask), or nil.
+	sampleMask *uint32
+	// pointSize makes a vertex stage write [[point_size]] 1. Metal leaves
+	// the size of a point undefined without it and draws none; WebGPU points
+	// are always one pixel (Rust wgpu-hal sets allow_and_force_point_size
+	// for point-list pipelines).
+	pointSize bool
 }
 
 // compileLibrary writes MSL for one pipeline stage, the entry point of spec,
@@ -717,6 +725,8 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	// naga writes for this version and refuses features of newer ones;
 	// newLibraryWithSource compiles at the same version.
 	options.LangVersion = d.adapter.compileOptions.mslVersion
+	options.FixedSampleMask = spec.sampleMask
+	options.AllowAndForcePointSize = spec.pointSize
 
 	mslSource, info, err := msl.Compile(stage.IR, options)
 	if err != nil {
@@ -827,7 +837,8 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		return nil, fmt.Errorf("metal: invalid vertex shader module")
 	}
 	vertexLib, err := d.compileLibrary(vertexModule, pipeLayout,
-		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants})
+		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants,
+			pointSize: desc.Primitive.Topology == gputypes.PrimitiveTopologyPointList})
 	if err != nil {
 		return nil, err
 	}
@@ -841,7 +852,8 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 			return nil, fmt.Errorf("metal: invalid fragment shader module")
 		}
 		fragmentLib, err = d.compileLibrary(fragmentModule, pipeLayout,
-			librarySpec{stage: ir.StageFragment, entryPoint: desc.Fragment.EntryPoint, constants: desc.Fragment.Constants})
+			librarySpec{stage: ir.StageFragment, entryPoint: desc.Fragment.EntryPoint, constants: desc.Fragment.Constants,
+				sampleMask: fixedSampleMask(desc.Multisample)})
 		if err != nil {
 			return nil, err
 		}
@@ -980,6 +992,10 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		sampleCount = 1
 	}
 	_ = MsgSend(pipelineDesc, Sel("setSampleCount:"), uintptr(sampleCount))
+	// Without this the alpha of a fragment never reaches the coverage mask.
+	// Multisample.Mask is not set here: MTLRenderPipelineDescriptor has no
+	// sample mask, so the fragment shader applies it (fixedSampleMask).
+	msgSendVoid(pipelineDesc, Sel("setAlphaToCoverageEnabled:"), argBool(desc.Multisample.AlphaToCoverageEnabled))
 
 	// Create pipeline state. ICB support stays entirely private: eligible
 	// pipelines get one flagged attempt and transparently retry ordinary
@@ -1027,6 +1043,7 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		device:          d,
 		layout:          pipeLayout,
 		cullMode:        cullModeToMTL(desc.Primitive.CullMode),
+		depthClipMode:   depthClipModeToMTL(desc.Primitive.UnclippedDepth),
 		frontFace:       frontFaceToMTL(desc.Primitive.FrontFace),
 		icbCompatible:   icbCompatible,
 		primitiveType:   primitiveTopologyToMTL(desc.Primitive.Topology),

@@ -240,11 +240,11 @@ func sampleLevel(tex *Texture2D, samp *Sampler, filter uint32, l int, c Vec4, of
 		x, y := nearestTexel(&lc)
 		return readTexel(&lc.img, x, y)
 	}
-	f := linearFootprint(&lc)
-	t00 := readTexel(&lc.img, f.x0, f.y0)
-	t10 := readTexel(&lc.img, f.x1, f.y0)
-	t01 := readTexel(&lc.img, f.x0, f.y1)
-	t11 := readTexel(&lc.img, f.x1, f.y1)
+	f := lc.footprint()
+	t00 := lc.texel(f.x0, f.y0)
+	t10 := lc.texel(f.x1, f.y0)
+	t01 := lc.texel(f.x0, f.y1)
+	t11 := lc.texel(f.x1, f.y1)
 	var r Vec4
 	for i := range r {
 		r[i] = f.blend(t00[i], t10[i], t01[i], t11[i])
@@ -259,21 +259,77 @@ type levelCoord struct {
 	u, v         float32   // the coordinate in the image, not yet wrapped
 	offset       [2]int    // the texel offset to add to u and v
 	wrapU, wrapV uint32    // the address modes of u and v
+	seam         bool      // a cube face: cube names its neighbors
+	cube         cubeSeam
+}
+
+// cubeSeam is what a linear filter needs to read past the edge of a cube
+// face: the level, the first face of the cube in it and the face's axes.
+type cubeSeam struct {
+	tex   *Texture2D
+	lv    TextureLevel
+	first int
+	axes  cubeAxes
+}
+
+// wrapNone leaves a texel index as it is: a cube face's linear footprint
+// keeps the indices past the face's edge, which texel reads from the
+// adjacent face.
+const wrapNone = ^uint32(0)
+
+// footprint returns the linear footprint of lc's coordinate. On a cube face
+// its indices are not wrapped, and may lie one texel outside the face.
+func (lc *levelCoord) footprint() footprint {
+	if !lc.seam {
+		return linearFootprint(lc)
+	}
+	seam := *lc
+	seam.wrapU, seam.wrapV = wrapNone, wrapNone
+	return linearFootprint(&seam)
+}
+
+// texel reads texel (x, y) of a footprint. A texel outside a cube face is
+// read from the adjacent face, so a linear filter is seamless across the
+// cube's edges (WebGPU and Vulkan cube maps): the texel's center, on the
+// plane of this face, is taken as a direction, and the face that direction
+// selects gives the texel. At a corner of the cube, where three faces meet
+// and no fourth texel exists, this reads a corner texel of one of them.
+func (lc *levelCoord) texel(x, y int) Vec4 {
+	w, h := int(lc.img.Width), int(lc.img.Height)
+	if !lc.seam || (x >= 0 && x < w && y >= 0 && y < h) {
+		return readTexel(&lc.img, x, y)
+	}
+	a := &lc.cube.axes
+	var dir Vec4
+	dir[a.major] = 1
+	if a.face&1 != 0 {
+		dir[a.major] = -1
+	}
+	dir[a.si] = a.ss * (2*(float32(x)+0.5)/float32(w) - 1)
+	dir[a.ti] = a.ts * (2*(float32(y)+0.5)/float32(h) - 1)
+	face, s, t := cubeFace(dir)
+	img, _ := lc.cube.tex.imageAt(lc.cube.lv, lc.cube.first+face)
+	return readTexel(&img,
+		clampInt(int(s*float32(w)), w-1),
+		clampInt(int(t*float32(h)), h-1))
 }
 
 // levelImage returns the levelCoord of coordinate c in level lv of a 1D, 2D,
 // 2D-array, cube or cube-array view: the array layer or cube face c selects,
-// and the coordinate in it. A cube face is addressed on its own, clamped at
-// its edges; a 1D view is one row, read at its center.
+// and the coordinate in it. A cube face clamps a nearest read at its edges
+// and reads a linear footprint across them (levelCoord.texel); a 1D view is
+// one row, read at its center.
 func levelImage(tex *Texture2D, samp *Sampler, lv TextureLevel, c Vec4, offset [3]int) levelCoord {
 	switch tex.Dimension {
 	case TexDimCube, TexDimCubeArray:
 		face, s, t := cubeFace(c)
+		first := 0
 		if tex.Dimension == TexDimCubeArray {
-			face += 6 * arrayIndex(c[3], max(lv.Images, 1)/6)
+			first = 6 * arrayIndex(c[3], max(lv.Images, 1)/6)
 		}
-		img, _ := tex.imageAt(lv, face)
-		return levelCoord{img: img, u: s, v: t, wrapU: WrapClampToEdge, wrapV: WrapClampToEdge}
+		img, _ := tex.imageAt(lv, first+face)
+		return levelCoord{img: img, u: s, v: t, wrapU: WrapClampToEdge, wrapV: WrapClampToEdge,
+			seam: true, cube: cubeSeam{tex: tex, lv: lv, first: first, axes: cubeFaces[face]}}
 	case TexDim1D:
 		img, _ := tex.imageAt(lv, 0)
 		return levelCoord{img: img, u: c[0], v: 0.5, offset: [2]int{offset[0], 0}, wrapU: samp.WrapU, wrapV: WrapClampToEdge}
@@ -336,6 +392,8 @@ func wrapTexel(i, n int, wrap uint32) int {
 		return 0
 	}
 	switch wrap {
+	case wrapNone:
+		return i
 	case WrapRepeat:
 		i %= n
 		if i < 0 {
@@ -367,11 +425,11 @@ func gatherView(tex *Texture2D, samp *Sampler, c Vec4, offset [3]int, comp uint3
 		return Vec4{}
 	}
 	lc := levelImage(tex, samp, lv, c, offset)
-	f := linearFootprint(&lc)
+	f := lc.footprint()
 	texels := [4][2]int{{f.x0, f.y1}, {f.x1, f.y1}, {f.x1, f.y0}, {f.x0, f.y0}}
 	var r Vec4
 	for i, xy := range texels {
-		t := readTexel(&lc.img, xy[0], xy[1])
+		t := lc.texel(xy[0], xy[1])
 		if cmp != nil {
 			r[i] = cmp.test(tex.Format, t[0])
 		} else {
@@ -446,45 +504,54 @@ func compareLevel(tex *Texture2D, samp *Sampler, filter uint32, l int, c Vec4, o
 		x, y := nearestTexel(&lc)
 		return cmp.test(tex.Format, readTexel(&lc.img, x, y)[0])
 	}
-	f := linearFootprint(&lc)
-	t00 := cmp.test(tex.Format, readTexel(&lc.img, f.x0, f.y0)[0])
-	t10 := cmp.test(tex.Format, readTexel(&lc.img, f.x1, f.y0)[0])
-	t01 := cmp.test(tex.Format, readTexel(&lc.img, f.x0, f.y1)[0])
-	t11 := cmp.test(tex.Format, readTexel(&lc.img, f.x1, f.y1)[0])
+	f := lc.footprint()
+	t00 := cmp.test(tex.Format, lc.texel(f.x0, f.y0)[0])
+	t10 := cmp.test(tex.Format, lc.texel(f.x1, f.y0)[0])
+	t01 := cmp.test(tex.Format, lc.texel(f.x0, f.y1)[0])
+	t11 := cmp.test(tex.Format, lc.texel(f.x1, f.y1)[0])
 	return f.blend(t00, t10, t01, t11)
 }
 
-// filter2D samples one image at the wrapped coordinate (u, v).
-func filter2D(img *Texture2D, filter uint32, u, v float32) Vec4 {
-	if img.Width == 0 || img.Height == 0 {
-		return Vec4{}
-	}
-	if filter == FilterLinear {
-		return sampleBilinear(img, u, v)
-	}
-	return sampleNearest(img, u, v)
-}
-
-// sample3D samples level lv of a 3D view: the nearest depth slice, or a
-// blend of the two slices around w for a linear filter.
+// sample3D samples level lv of a 3D view: the texel the coordinate falls
+// in, or for a linear filter the blend of the 2x2x2 texels around it. Each
+// texel index is wrapped on its own by its axis's address mode, as
+// linearFootprint does in two dimensions, so a repeating footprint at a
+// face of the volume reads the texels of the opposite face.
 func sample3D(tex *Texture2D, lv TextureLevel, samp *Sampler, filter uint32, c Vec4, offset [3]int) Vec4 {
-	u := applyWrapMode(c[0]+float32(offset[0])/float32(lv.Width), samp.WrapU)
-	v := applyWrapMode(c[1]+float32(offset[1])/float32(lv.Height), samp.WrapV)
-	depth := int(max(lv.Images, 1))
-	w := applyWrapMode(c[2]+float32(offset[2])/float32(depth), samp.WrapW) * float32(depth)
+	w, h, d := int(lv.Width), int(lv.Height), int(max(lv.Images, 1))
+	su, sv, sw := c[0]*float32(w), c[1]*float32(h), c[2]*float32(d)
 	if filter != FilterLinear {
-		img, _ := tex.imageAt(lv, clampInt(int(w), depth-1))
-		return filter2D(&img, filter, u, v)
+		x := wrapTexel(int(math.Floor(float64(su)))+offset[0], w, samp.WrapU)
+		y := wrapTexel(int(math.Floor(float64(sv)))+offset[1], h, samp.WrapV)
+		z := wrapTexel(int(math.Floor(float64(sw)))+offset[2], d, samp.WrapW)
+		img, _ := tex.imageAt(lv, z)
+		return readTexel(&img, x, y)
 	}
-	fz := w - 0.5
-	z0 := int(math.Floor(float64(fz)))
-	frac := fz - float32(z0)
-	img0, _ := tex.imageAt(lv, clampInt(z0, depth-1))
-	img1, _ := tex.imageAt(lv, clampInt(z0+1, depth-1))
-	a := filter2D(&img0, filter, u, v)
-	b := filter2D(&img1, filter, u, v)
+	su, sv, sw = su-0.5, sv-0.5, sw-0.5
+	i0 := int(math.Floor(float64(su)))
+	j0 := int(math.Floor(float64(sv)))
+	k0 := int(math.Floor(float64(sw)))
+	f := footprint{fx: su - float32(i0), fy: sv - float32(j0)}
+	fz := sw - float32(k0)
+	i0, j0, k0 = i0+offset[0], j0+offset[1], k0+offset[2]
+	f.x0, f.x1 = wrapTexel(i0, w, samp.WrapU), wrapTexel(i0+1, w, samp.WrapU)
+	f.y0, f.y1 = wrapTexel(j0, h, samp.WrapV), wrapTexel(j0+1, h, samp.WrapV)
+	slice := func(z int) Vec4 {
+		img, _ := tex.imageAt(lv, z)
+		t00 := readTexel(&img, f.x0, f.y0)
+		t10 := readTexel(&img, f.x1, f.y0)
+		t01 := readTexel(&img, f.x0, f.y1)
+		t11 := readTexel(&img, f.x1, f.y1)
+		var r Vec4
+		for i := range r {
+			r[i] = f.blend(t00[i], t10[i], t01[i], t11[i])
+		}
+		return r
+	}
+	a := slice(wrapTexel(k0, d, samp.WrapW))
+	b := slice(wrapTexel(k0+1, d, samp.WrapW))
 	for i := range a {
-		a[i] += (b[i] - a[i]) * frac
+		a[i] += (b[i] - a[i]) * fz
 	}
 	return a
 }
@@ -533,8 +600,7 @@ func selectCubeFace(c Vec4) cubeAxes {
 }
 
 // cubeFace returns the face direction c points at and the face coordinate
-// (s, t) in [0, 1]. Faces are sampled on their own: a bilinear footprint
-// clamps at the face edge rather than reading the adjacent face.
+// (s, t) in [0, 1].
 func cubeFace(c Vec4) (face int, s, t float32) {
 	a := selectCubeFace(c)
 	ma := abs32(c[a.major])
