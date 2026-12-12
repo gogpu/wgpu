@@ -256,3 +256,41 @@ func BenchmarkEncoderSubmit(b *testing.B) {
 		benchComputeIndex = index
 	}
 }
+
+// BenchmarkEncoderFinishParallel records a small command buffer (one buffer
+// copy) and finishes it from GOMAXPROCS goroutines on one noop device, the
+// shape of multi-threaded command recording. Locks taken on every Finish
+// that other recording goroutines also take show up as contention here.
+func BenchmarkEncoderFinishParallel(b *testing.B) {
+	b.ReportAllocs()
+	dev := newNoopComputeDevice(b)
+	usage := gputypes.BufferUsageCopySrc | gputypes.BufferUsageCopyDst
+	src, err := dev.CreateBuffer(&BufferDescriptor{Size: 256, Usage: usage})
+	if err != nil {
+		b.Fatalf("CreateBuffer: %v", err)
+	}
+	defer src.Release()
+	dst, err := dev.CreateBuffer(&BufferDescriptor{Size: 256, Usage: usage})
+	if err != nil {
+		b.Fatalf("CreateBuffer: %v", err)
+	}
+	defer dst.Release()
+
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			enc, err := dev.CreateCommandEncoder(nil)
+			if err != nil {
+				b.Errorf("CreateCommandEncoder: %v", err)
+				return
+			}
+			enc.CopyBufferToBuffer(src, 0, dst, 0, 256)
+			cmd, err := enc.Finish()
+			if err != nil {
+				b.Errorf("Finish: %v", err)
+				return
+			}
+			_ = cmd
+		}
+	})
+}
