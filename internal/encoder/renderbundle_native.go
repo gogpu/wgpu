@@ -107,6 +107,11 @@ func (e *RenderBundleEncoder) Finish(desc *RenderBundleDescriptor) (*RenderBundl
 		label = desc.Label
 	}
 	state := newBundleState(e.device, &e.target)
+	// The resolved list holds about as many commands as were recorded: a
+	// recorded SetBindGroup is dropped and emitted again before the draws
+	// that use it. Reserve that once instead of growing it command by
+	// command.
+	state.commands = make([]bundleCommand, 0, len(commands))
 	for i := range commands {
 		if err := state.apply(&commands[i]); err != nil {
 			return nil, fmt.Errorf("wgpu: RenderBundleEncoder.Finish: encoder %q, command %d: %w", e.label, i, err)
