@@ -104,14 +104,24 @@ func encoderImageCopyTexture(t *ImageCopyTexture) encoder.ImageCopyTexture {
 	}
 }
 
-// encoderBufferTextureCopies converts buffer-texture copy regions.
-func encoderBufferTextureCopies(regions []BufferTextureCopy) []encoder.BufferTextureCopy {
+// copyRegionsOnStack is how many regions a copy command converts into the
+// caller's stack storage; a copy with more regions converts into a new slice.
+const copyRegionsOnStack = 4
+
+// encoderBufferTextureCopies converts buffer-texture copy regions, into
+// dst's storage when it has room: the native encoder only reads the regions
+// during the call, so a caller can pass stack storage (dst may be nil). A nil
+// regions stays nil.
+func encoderBufferTextureCopies(dst []encoder.BufferTextureCopy, regions []BufferTextureCopy) []encoder.BufferTextureCopy {
 	if regions == nil {
 		return nil
 	}
-	out := make([]encoder.BufferTextureCopy, len(regions))
-	for i, r := range regions {
-		out[i] = encoder.BufferTextureCopy{
+	out := dst[:0]
+	if cap(out) < len(regions) {
+		out = make([]encoder.BufferTextureCopy, 0, len(regions))
+	}
+	for _, r := range regions {
+		out = append(out, encoder.BufferTextureCopy{
 			BufferLayout: encoder.ImageDataLayout{
 				Offset:       r.BufferLayout.Offset,
 				BytesPerRow:  r.BufferLayout.BytesPerRow,
@@ -119,23 +129,27 @@ func encoderBufferTextureCopies(regions []BufferTextureCopy) []encoder.BufferTex
 			},
 			TextureBase: encoderImageCopyTexture(&r.TextureBase),
 			Size:        gputypes.Extent3D(r.Size),
-		}
+		})
 	}
 	return out
 }
 
-// encoderTextureCopies converts texture-to-texture copy regions.
-func encoderTextureCopies(regions []TextureCopy) []encoder.TextureCopy {
+// encoderTextureCopies converts texture-to-texture copy regions, into dst's
+// storage when it has room, as encoderBufferTextureCopies does.
+func encoderTextureCopies(dst []encoder.TextureCopy, regions []TextureCopy) []encoder.TextureCopy {
 	if regions == nil {
 		return nil
 	}
-	out := make([]encoder.TextureCopy, len(regions))
-	for i, r := range regions {
-		out[i] = encoder.TextureCopy{
+	out := dst[:0]
+	if cap(out) < len(regions) {
+		out = make([]encoder.TextureCopy, 0, len(regions))
+	}
+	for _, r := range regions {
+		out = append(out, encoder.TextureCopy{
 			Source:      encoderImageCopyTexture(&r.Source),
 			Destination: encoderImageCopyTexture(&r.Destination),
 			Size:        gputypes.Extent3D(r.Size),
-		}
+		})
 	}
 	return out
 }
