@@ -1654,7 +1654,7 @@ func (p *CoreRenderPassEncoder) SetViewport(vp gputypes.Viewport) {
 	if p.ended {
 		return
 	}
-	if err := validateViewport(vp, p.device.Limits, p.label); err != nil {
+	if err := validateViewport(vp, p.device.Limits.MaxTextureDimension2D, p.label); err != nil {
 		p.encoder.SetError(fmt.Errorf("SetViewport: %w", err))
 		return
 	}
