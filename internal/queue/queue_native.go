@@ -870,11 +870,6 @@ func (q *Queue) injectBarriers(commandBuffers []*encoder.CommandBuffer) (hal.Com
 		return nil, nil //nolint:nilnil // no tracker = no barriers needed
 	}
 
-	// Build resolvers that map TrackerIndex -> hal resource from all
-	// resources referenced by the submitted command buffers.
-	texResolver := buildTrackerIndexResolver(commandBuffers)
-	bufResolver := buildBufferTrackerIndexResolver(commandBuffers)
-
 	// Merge each command buffer's textureScope into the device tracker,
 	// accumulating all pending transitions.
 	texTransitions := mergeTextureScopes(tracker, commandBuffers)
@@ -891,6 +886,15 @@ func (q *Queue) injectBarriers(commandBuffers []*encoder.CommandBuffer) (hal.Com
 	if q.device.EncoderPool() == nil {
 		return nil, nil //nolint:nilnil // no pool = cannot create barrier CB
 	}
+
+	// Build resolvers that map TrackerIndex -> hal resource from all
+	// resources referenced by the submitted command buffers. Only the
+	// barrier recording reads them, so a submission with no transitions (the
+	// common steady-state case) does not build them. They read the resources'
+	// own HAL handles and tracker indices, which the merges above do not
+	// change, so building them after the merges resolves the same handles.
+	texResolver := buildTrackerIndexResolver(commandBuffers)
+	bufResolver := buildBufferTrackerIndexResolver(commandBuffers)
 	return q.recordAndTrackAllBarriers(texTransitions, bufTransitions, texResolver, bufResolver)
 }
 
