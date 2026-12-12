@@ -65,10 +65,8 @@ func (p *RenderPassEncoder) executeIndirectCountDraw(cfg indirectCountDrawConfig
 }
 
 func (p *RenderPassEncoder) trackIndirectCountBuffers(indirectBuffer, countBuffer *resource.Buffer) {
-	p.trackRef(indirectBuffer.CoreBuffer().Ref)
-	p.trackRef(countBuffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(indirectBuffer)
-	p.encoder.TrackBuffer(countBuffer)
+	trackBuffer(p.encoder, indirectBuffer)
+	trackBuffer(p.encoder, countBuffer)
 }
 
 func (p *RenderPassEncoder) validateIndexedIndirectCountPreconditions() error {
