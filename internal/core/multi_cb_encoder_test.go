@@ -365,6 +365,28 @@ func TestMultiCBEncoder_BackwardCompat_SingleCB(t *testing.T) {
 	}
 }
 
+// TestMultiCBEncoder_SingleCB_HalBufferListNoAlloc checks that the
+// single-CB list comes from the command buffer itself: Queue.Submit asks for
+// it on every submission, and a per-call list was a heap allocation each time.
+func TestMultiCBEncoder_SingleCB_HalBufferListNoAlloc(t *testing.T) {
+	encoder, _ := newTestEncoder(t, "single-cb-no-alloc")
+	cmdBuf, err := encoder.Finish()
+	if err != nil {
+		t.Fatalf("Finish failed: %v", err)
+	}
+
+	var list []hal.CommandBuffer
+	allocs := testing.AllocsPerRun(100, func() {
+		list = cmdBuf.HalBufferList()
+	})
+	if allocs != 0 {
+		t.Errorf("HalBufferList allocated %v times per call on the single-CB path, want 0", allocs)
+	}
+	if len(list) != 1 || list[0] != cmdBuf.Raw() {
+		t.Errorf("HalBufferList = %v, want the single Raw() command buffer", list)
+	}
+}
+
 func TestMultiCBEncoder_HalBufferList_MultiCB_RawConsistency(t *testing.T) {
 	t.Parallel()
 	encoder, _ := newTestEncoder(t, "raw-consistency")

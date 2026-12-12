@@ -24,14 +24,22 @@ func (l ImageDataLayout) toHAL() hal.ImageDataLayout {
 	return hal.ImageDataLayout{Offset: l.Offset, BytesPerRow: l.BytesPerRow, RowsPerImage: l.RowsPerImage}
 }
 
-func (i *ImageCopyTexture) toHAL() *hal.ImageCopyTexture {
-	if i == nil || i.Texture == nil || i.Texture.ResolveHAL() == nil {
+// toHALInto writes the HAL form of the copy destination into out and returns
+// out, or returns nil (leaving out untouched) when the texture has no HAL
+// texture. The caller owns out, so the conversion allocates nothing.
+func (i *ImageCopyTexture) toHALInto(out *hal.ImageCopyTexture) *hal.ImageCopyTexture {
+	if i == nil || i.Texture == nil {
 		return nil
 	}
-	return &hal.ImageCopyTexture{
-		Texture:  i.Texture.ResolveHAL(),
+	halTex := i.Texture.ResolveHAL()
+	if halTex == nil {
+		return nil
+	}
+	*out = hal.ImageCopyTexture{
+		Texture:  halTex,
 		MipLevel: i.MipLevel,
 		Origin:   i.Origin.toHAL(),
 		Aspect:   i.Aspect,
 	}
+	return out
 }
