@@ -3,6 +3,7 @@
 package wgpu
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -109,6 +110,59 @@ func (s *redundantStateScene) setAll(pass *RenderPassEncoder, indexOffset uint64
 	pass.SetBindGroup(1, s.groups[1], nil)
 	pass.SetVertexBuffer(0, s.vertex, 0)
 	pass.SetIndexBuffer(s.index, gputypes.IndexFormatUint16, indexOffset)
+}
+
+// TestRenderPassSkipsRedundantState checks that setting the pipeline, a bind
+// group or the index buffer the pass already has reaches the backend once,
+// that a changed index buffer offset is recorded, and that ExecuteBundles
+// makes the next set of the same state reach the backend again: a bundle
+// leaves the backend with its own state (Rust wgpu-core skips redundant
+// pipelines and bind groups the same way and resets the memory after
+// execute_bundles).
+func TestRenderPassSkipsRedundantState(t *testing.T) {
+	s := newRedundantStateScene(t)
+	encoder, err := s.device.CreateCommandEncoder(nil)
+	if err != nil {
+		t.Fatalf("CreateCommandEncoder: %v", err)
+	}
+	pass, err := encoder.BeginRenderPass(&RenderPassDescriptor{})
+	if err != nil {
+		t.Fatalf("BeginRenderPass: %v", err)
+	}
+	draw := gputypes.DrawIndexedArgs{IndexCount: 3, InstanceCount: 1}
+
+	s.setAll(pass, 0)
+	pass.DrawIndexed(draw)
+	s.setAll(pass, 0)
+	pass.DrawIndexed(draw)
+	s.setAll(pass, 4)
+	pass.DrawIndexed(draw)
+	pass.ExecuteBundles(newEmptyBundle(s.device))
+	s.setAll(pass, 4)
+	pass.DrawIndexed(draw)
+	if err := pass.End(); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	cmd, err := encoder.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	defer cmd.Release()
+
+	want := []string{
+		"SetPipeline", "SetVertexBuffer(0, 0)", "SetIndexBuffer(Uint16, 0)",
+		"SetBindGroup(0, [])", "SetBindGroup(1, [])", "DrawIndexed(3)",
+		// Second draw: only the vertex buffer is set again.
+		"SetVertexBuffer(0, 0)", "DrawIndexed(3)",
+		// Third draw: the index buffer offset changed.
+		"SetVertexBuffer(0, 0)", "SetIndexBuffer(Uint16, 4)", "DrawIndexed(3)",
+		// After ExecuteBundles everything is set again.
+		"SetPipeline", "SetVertexBuffer(0, 0)", "SetIndexBuffer(Uint16, 4)",
+		"SetBindGroup(0, [])", "SetBindGroup(1, [])", "DrawIndexed(3)",
+	}
+	if !slices.Equal(s.pass.calls, want) {
+		t.Errorf("backend calls:\n got %q\nwant %q", s.pass.calls, want)
+	}
 }
 
 // TestRenderPassTracksEachResourceOnce checks that a bind group or buffer set

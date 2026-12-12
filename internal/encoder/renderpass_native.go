@@ -43,6 +43,9 @@ type RenderPassEncoder struct {
 	// pipelineSet tracks whether SetPipeline has been called.
 	// Draw commands require a pipeline to be set first.
 	pipelineSet bool
+	// pipeline is the pipeline SetPipeline set last, nil when none is set
+	// (also after ExecuteBundles). Setting it again changes nothing.
+	pipeline *pipeline.RenderPipeline
 	// binder holds the bind groups set on the pass, validates them at draw
 	// time and binds them to the backend before each draw, matching Rust
 	// wgpu-core's Binder.
@@ -60,6 +63,11 @@ type RenderPassEncoder struct {
 	// Used to validate against the pipeline's StripIndexFormat at DrawIndexed/DrawIndexedIndirect time.
 	// Matches Rust wgpu-core State.index.buffer_format (render.rs:568-582).
 	indexBufferFormat gputypes.IndexFormat
+	// indexBuffer and indexBufferOffset are the rest of the index buffer
+	// binding SetIndexBuffer made last; with indexBufferFormat they tell a
+	// repeated binding apart from a new one.
+	indexBuffer       *resource.Buffer
+	indexBufferOffset uint64
 	// currentStripIndexFormat stores the pipeline's StripIndexFormat for draw-time validation.
 	// Set by SetPipeline from RenderPipeline.stripIndexFormat.
 	currentStripIndexFormat *gputypes.IndexFormat
@@ -106,6 +114,15 @@ func (p *RenderPassEncoder) trackRef(ref *core.ResourceRef) {
 // call, exactly as the pre-move method did; this method is the state update
 // that follows a non-nil pipeline.
 func (p *RenderPassEncoder) SetPipeline(pl *pipeline.RenderPipeline) {
+	// Setting the pipeline that is already set changes no state, binding or
+	// usage, so nothing is recorded: the backend keeps the pipeline bound,
+	// and its reference is already tracked. Rust wgpu-core skips it the same
+	// way (RenderPass::set_pipeline, StateChange::set_and_check_redundant);
+	// ExecuteBundles clears the pipeline, so a set after a bundle is recorded.
+	if pl != nil && pl == p.pipeline {
+		return
+	}
+	p.pipeline = pl
 	p.pipelineSet = true
 	p.requiredVertexBuffers = pl.RequiredVertexBuffers()
 	p.currentStripIndexFormat = pl.StripIndexFormat()
@@ -137,11 +154,16 @@ func (p *RenderPassEncoder) SetBindGroup(index uint32, group *resource.BindGroup
 		p.encoder.SetError(err)
 		return
 	}
-	p.binder.SetGroup(index, group, offsets)
-	trackBindGroup(p.encoder, group)
-	// A render pass is one usage scope: every bind group set in it counts.
-	if err := p.core.MergeBindGroup(group.Usages()); err != nil {
-		p.encoder.SetError(fmt.Errorf("wgpu: RenderPass.SetBindGroup: index %d: %w", index, err))
+	// A group the slot already holds with the same offsets was tracked and
+	// merged into the pass's usage scope when it was set, and its backend
+	// binding stays current: the binder reports no change and the rest is
+	// skipped. The validation above still runs for every call.
+	if p.binder.SetGroup(index, group, offsets) {
+		trackBindGroup(p.encoder, group)
+		// A render pass is one usage scope: every bind group set in it counts.
+		if err := p.core.MergeBindGroup(group.Usages()); err != nil {
+			p.encoder.SetError(fmt.Errorf("wgpu: RenderPass.SetBindGroup: index %d: %w", index, err))
+		}
 	}
 	if p.test != nil {
 		p.test.BindGroupBound(p.testPass, index, offsets)
@@ -222,10 +244,18 @@ func (p *RenderPassEncoder) SetIndexBuffer(buffer *resource.Buffer, format gputy
 		p.encoder.SetError(fmt.Errorf("wgpu: RenderPass.SetIndexBuffer: buffer is nil"))
 		return
 	}
-	p.indexBufferSet = true
-	p.indexBufferFormat = format
-	trackBuffer(p.encoder, buffer)
-	p.core.SetIndexBuffer(buffer.CoreBuffer(), format, offset)
+	// Binding the index buffer that is already bound, with the same format
+	// and offset, changes no state: its usage is in the pass's scope and its
+	// reference is tracked, so the backend is not asked again.
+	// ExecuteBundles clears the binding, so a set after a bundle is recorded.
+	if !p.indexBufferSet || buffer != p.indexBuffer || format != p.indexBufferFormat || offset != p.indexBufferOffset {
+		p.indexBufferSet = true
+		p.indexBufferFormat = format
+		p.indexBuffer = buffer
+		p.indexBufferOffset = offset
+		trackBuffer(p.encoder, buffer)
+		p.core.SetIndexBuffer(buffer.CoreBuffer(), format, offset)
+	}
 	if p.test != nil {
 		p.test.IndexBufferBound(p.testPass, buffer.Label(), format, offset, buffer.Size())
 	}
@@ -590,10 +620,12 @@ func (p *RenderPassEncoder) End() error {
 func (p *RenderPassEncoder) resetBundleState() {
 	p.binder.reset()
 	p.pipelineSet = false
+	p.pipeline = nil
 	p.requiredVertexBuffers = 0
 	p.currentStripIndexFormat = nil
 	p.vertexBufferCount = 0
 	p.indexBufferSet = false
+	p.indexBuffer = nil
 }
 
 // SetPassStateForTest seeds the pass state the root package's white-box test
