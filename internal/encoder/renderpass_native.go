@@ -201,7 +201,7 @@ func trackBindGroup(e *CommandEncoder, group *resource.BindGroup) {
 }
 
 // trackBuffer keeps a buffer a pass binds or reads (vertex, index, indirect
-// and count buffers) alive until the GPU completes the submission, and
+// and count buffers) or a copy command uses alive until the GPU completes the submission, and
 // records it for submit-time validation (VAL-A6). Like trackBindGroup it takes
 // the reference once per encoder: every path that records a buffer in
 // usedBuffers takes its reference with it (the passes, the copy commands, and

@@ -215,20 +215,6 @@ func (e *CommandEncoder) TrackBuffer(buf *resource.Buffer) {
 	e.usedBuffers[buf] = struct{}{}
 }
 
-// trackCopyBuffer records a buffer a copy command uses for submit-time
-// validation (VAL-A6) and, the first time, clones its reference so it stays
-// alive until the command buffer's submission completes, as trackTexture
-// does for textures. Every path that adds a buffer to usedBuffers also clones
-// its reference into this encoder, so a buffer already there needs no second
-// reference.
-func (e *CommandEncoder) trackCopyBuffer(buf *resource.Buffer) {
-	if _, seen := e.usedBuffers[buf]; seen {
-		return
-	}
-	e.TrackRef(buf.CoreBuffer().Ref)
-	e.TrackBuffer(buf)
-}
-
 // trackTexture records a texture reference for submit-time validation (VAL-A6)
 // and, the first time, clones the texture's reference so it stays alive until
 // the command buffer is discarded or its submission completes, as Rust
@@ -527,8 +513,8 @@ func (e *CommandEncoder) CopyBufferToBuffer(src *resource.Buffer, srcOffset uint
 	}) {
 		return
 	}
-	e.trackCopyBuffer(src)
-	e.trackCopyBuffer(dst)
+	trackBuffer(e, src)
+	trackBuffer(e, dst)
 	region := e.copyScratch.bufferCopy[:]
 	region[0] = hal.BufferCopy{SrcOffset: srcOffset, DstOffset: dstOffset, Size: size}
 	raw.CopyBufferToBuffer(halSrc, halDst, region)
@@ -587,7 +573,7 @@ func (e *CommandEncoder) CopyTextureToBuffer(src *resource.Texture, dst *resourc
 		}
 	}
 	e.trackTexture(src)
-	e.trackCopyBuffer(dst)
+	trackBuffer(e, dst)
 	halRegions := e.copyScratch.bufferTexture[:0]
 	for _, r := range regions {
 		halRegions = append(halRegions, r.toHAL())
@@ -810,7 +796,7 @@ func (e *CommandEncoder) recordBufferToTexture(src *resource.Buffer, halSrc hal.
 		return false
 	}
 	e.trackTexture(dst)
-	e.trackCopyBuffer(src)
+	trackBuffer(e, src)
 	halRegions := e.copyScratch.bufferTexture[:0]
 	for _, r := range regions {
 		halRegions = append(halRegions, hal.BufferTextureCopy{
@@ -881,7 +867,7 @@ func (e *CommandEncoder) ClearBuffer(buffer *resource.Buffer, offset, size uint6
 	if !e.recordCopyUsages(raw, nil, []copyBufferUsage{{buffer: buffer, usage: track.BufferUsesCopyDst}}) {
 		return
 	}
-	e.trackCopyBuffer(buffer)
+	trackBuffer(e, buffer)
 	raw.ClearBuffer(halBuffer, offset, size)
 }
 
@@ -926,7 +912,7 @@ func (e *CommandEncoder) ResolveQuerySet(querySet *resource.QuerySet, firstQuery
 	if !e.recordCopyUsages(raw, nil, []copyBufferUsage{{buffer: dst, usage: track.BufferUsesCopyDst}}) {
 		return
 	}
-	e.trackCopyBuffer(dst)
+	trackBuffer(e, dst)
 	e.trackQuerySet(querySet)
 
 	raw.ResolveQuerySet(halQuerySet, firstQuery, queryCount, halDestination, dstOffset)
