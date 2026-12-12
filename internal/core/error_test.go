@@ -434,6 +434,8 @@ func TestCreateTextureViewError(t *testing.T) {
 		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidAspect,
 			TextureFormat: gputypes.TextureFormatRGBA8Unorm, Aspect: gputypes.TextureAspectStencilOnly},
 			"aspect"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidMultisampledDimension, ViewDimension: gputypes.TextureViewDimension2DArray},
+			"has 2D views only"},
 	}
 	for _, s := range shapes {
 		if got := s.err.Error(); !strings.Contains(got, s.want) {
