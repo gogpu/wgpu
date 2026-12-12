@@ -81,12 +81,8 @@ func (t *EncoderTextureTracker) SetFromScope(scope *TextureUsageScope) []Texture
 		return nil
 	}
 	var transitions textureTransitionList
-	for i := range scope.states {
-		index, valid := trackerIndexAt(i)
-		if !valid || !scope.metadata.IsOwned(index) {
-			continue
-		}
-		source := &scope.states[i]
+	for _, index := range scope.sortedUsed() {
+		source := &scope.states[index]
 		start, end := t.own(index)
 		if source.isWhole() {
 			if source.usage != TextureUsesNone {
@@ -242,12 +238,8 @@ func (t *EncoderBufferTracker) SetFromScope(scope *BufferUsageScope) []PendingTr
 		return nil
 	}
 	var transitions []PendingTransition
-	for i := range scope.states {
-		index, valid := trackerIndexAt(i)
-		if !valid || !scope.metadata.IsOwned(index) {
-			continue
-		}
-		if transition, ok := t.SetSingle(index, scope.states[i].usage); ok {
+	for _, index := range scope.sortedUsed() {
+		if transition, ok := t.SetSingle(index, scope.states[index].usage); ok {
 			transitions = append(transitions, transition)
 		}
 	}

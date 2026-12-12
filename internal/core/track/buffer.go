@@ -175,16 +175,8 @@ func (t *BufferTracker) ensureSize(size int) {
 func (t *BufferTracker) Merge(scope *BufferUsageScope) []PendingTransition {
 	var transitions []PendingTransition
 
-	for i := range scope.states {
-		if i < 0 || uint64(i) >= uint64(InvalidTrackerIndex) {
-			continue // Skip if index would overflow TrackerIndex
-		}
-		index := TrackerIndex(i)
-		if !scope.metadata.IsOwned(index) {
-			continue
-		}
-
-		newUsage := scope.states[i].usage
+	for _, index := range scope.sortedUsed() {
+		newUsage := scope.states[index].usage
 		oldUsage := t.GetUsage(index)
 
 		// If buffer not tracked in device, add it
@@ -269,6 +261,11 @@ func (t *BufferTracker) MergeEncoder(enc *EncoderBufferTracker) []PendingTransit
 type BufferUsageScope struct {
 	states   []BufferState
 	metadata ResourceMetadata
+	// used lists the indices the scope owns, so Clear and the trackers that
+	// consume the scope take time proportional to the buffers the scope
+	// uses, not to the largest buffer index on the device. states is never
+	// shrunk, so a scope reused per dispatch stops growing.
+	used []TrackerIndex
 }
 
 // NewBufferUsageScope creates a new usage scope.
@@ -297,7 +294,7 @@ func (s *BufferUsageScope) SetUsage(index TrackerIndex, usage BufferUses) error 
 		s.states[index].usage = existing | usage
 	} else {
 		s.states[index] = BufferState{usage: usage}
-		s.metadata.SetOwned(index, true)
+		s.own(index)
 	}
 
 	return nil
@@ -309,7 +306,22 @@ func (s *BufferUsageScope) SetUsage(index TrackerIndex, usage BufferUses) error 
 func (s *BufferUsageScope) ReplaceUsage(index TrackerIndex, usage BufferUses) {
 	s.ensureSize(int(index) + 1)
 	s.states[index] = BufferState{usage: usage}
+	if !s.metadata.IsOwned(index) {
+		s.own(index)
+	}
+}
+
+// own marks an index the scope does not own yet as owned.
+func (s *BufferUsageScope) own(index TrackerIndex) {
 	s.metadata.SetOwned(index, true)
+	s.used = append(s.used, index)
+}
+
+// sortedUsed returns the indices the scope owns in ascending order, the
+// order a walk over the whole state vector visited them in.
+func (s *BufferUsageScope) sortedUsed() []TrackerIndex {
+	slices.Sort(s.used)
+	return s.used
 }
 
 // GetUsage returns the current usage in this scope.
@@ -325,10 +337,13 @@ func (s *BufferUsageScope) IsUsed(index TrackerIndex) bool {
 	return int(index) < len(s.states) && s.metadata.IsOwned(index)
 }
 
-// Clear resets the scope for reuse.
+// Clear resets the scope for reuse. Only the indices the scope used are
+// visited; their states are overwritten when they are used again.
 func (s *BufferUsageScope) Clear() {
-	s.states = s.states[:0]
-	s.metadata.Clear()
+	for _, index := range s.used {
+		s.metadata.SetOwned(index, false)
+	}
+	s.used = s.used[:0]
 }
 
 // ensureSize grows the state vector if needed.
