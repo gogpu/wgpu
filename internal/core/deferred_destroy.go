@@ -24,29 +24,32 @@ import (
 // Rust frees it in Drop for TrackingData once the last Arc (including
 // in-flight submissions) is gone (wgpu-core resource.rs).
 func DestroyTextureDeferred(view DeviceView, halTex hal.Texture, td *track.TrackingData) {
-	releaseIndex := func() {
-		if td != nil {
-			td.Release()
-		}
-	}
-
 	halDevice := view.HALDevice()
 	if halDevice == nil {
-		releaseIndex()
+		releaseTrackingIndex(td)
 		return
 	}
 
 	dq := view.DestroyQueue()
 	if dq == nil {
 		halDevice.DestroyTexture(halTex)
-		releaseIndex()
+		releaseTrackingIndex(td)
 		return
 	}
 
 	dq.Defer(view.LastSubmissionIndex(), "Texture", func() {
 		halDevice.DestroyTexture(halTex)
-		releaseIndex()
+		releaseTrackingIndex(td)
 	})
+}
+
+// releaseTrackingIndex frees td's tracker index, if there is one. It is a
+// function rather than a closure over td so DestroyTextureDeferred does not
+// allocate one per texture next to the deferred destruction's own.
+func releaseTrackingIndex(td *track.TrackingData) {
+	if td != nil {
+		td.Release()
+	}
 }
 
 // DestroyTextureViewDeferred destroys a HAL texture view once the device has

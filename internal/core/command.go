@@ -115,12 +115,6 @@ type CommandBufferMutable struct {
 	// Reference: wgpu-core command/mod.rs CommandBufferMutable.trackers.buffers
 	bufferTracker *track.EncoderBufferTracker
 
-	// usedBuffers tracks buffer usage within this command buffer.
-	usedBuffers map[*Buffer]BufferUses
-
-	// usedTextures tracks texture usage within this command buffer.
-	usedTextures map[*Texture]TextureUses
-
 	// activePass is the current pass encoder (if any).
 	// This is either *CoreRenderPassEncoder or *CoreComputePassEncoder.
 	activePass any
@@ -289,14 +283,9 @@ func (d *Device) CreateCommandEncoder(label string) (*CoreCommandEncoder, error)
 
 	// 5. Create core encoder
 	enc := &CoreCommandEncoder{
-		raw:    NewSnatchable(halEncoder),
-		device: d,
-		mutable: &CommandBufferMutable{
-			textureTracker: track.NewEncoderTextureTracker(),
-			bufferTracker:  track.NewEncoderBufferTracker(),
-			usedBuffers:    make(map[*Buffer]BufferUses),
-			usedTextures:   make(map[*Texture]TextureUses),
-		},
+		raw:     NewSnatchable(halEncoder),
+		device:  d,
+		mutable: newCommandBufferMutable(),
 		label:   label,
 		halOpen: true,
 		// A standalone encoder is never split whatever the backend records:
@@ -323,14 +312,9 @@ func (d *Device) CreateCommandEncoderWithHAL(halEncoder hal.CommandEncoder, labe
 	}
 
 	enc := &CoreCommandEncoder{
-		raw:    NewSnatchable(halEncoder),
-		device: d,
-		mutable: &CommandBufferMutable{
-			textureTracker: track.NewEncoderTextureTracker(),
-			bufferTracker:  track.NewEncoderBufferTracker(),
-			usedBuffers:    make(map[*Buffer]BufferUses),
-			usedTextures:   make(map[*Texture]TextureUses),
-		},
+		raw:     NewSnatchable(halEncoder),
+		device:  d,
+		mutable: newCommandBufferMutable(),
 		label:   label,
 		halOpen: true,
 		// Pooled, so its command buffers are reclaimed by ResetAll; it still
@@ -362,11 +346,20 @@ func (d *Device) recordsTransitions() bool {
 //
 // Must be called after Finish() (encoder in Finished state). Returns nil if
 // the encoder has already been snatched or was never set.
+//
+// It takes e.mu, not the device's exclusive snatch guard: every reader of
+// e.raw (recordingLocked and its callers, DiscardHAL, BeginRenderPass,
+// Finish, OpenPass, CloseCB, CloseAndSwap, CloseAndPushFront, CloseIfOpen,
+// transitionRenderPassScopeLocked, FlushDispatch) holds e.mu for as long as
+// it uses the HAL encoder, so e.mu excludes them just as well, without
+// stalling every goroutine recording on the device on each Finish. Nothing
+// else snatches e.raw, and taking the HAL encoder calls into no HAL device,
+// so device destruction needs no exclusion from it.
 func (e *CoreCommandEncoder) TakeHALEncoder() hal.CommandEncoder {
-	guard := e.device.snatchLock.Write()
-	defer guard.Release()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	ptr := e.raw.Snatch(guard)
+	ptr := e.raw.take()
 	if ptr == nil {
 		return nil
 	}
@@ -2027,7 +2020,11 @@ func (cb *CoreCommandBuffer) BufferScope() *track.EncoderBufferTracker {
 // Reference: wgpu-core consumes a baked command buffer's trackers on submit
 // (device/queue.rs merges them into the device tracker; the command buffer is
 // spent), it never keeps them reachable through the submitted object.
+//
+// The trackers go back to the encoder tracker pools (see tracker_pool.go).
+// Calling it again does nothing.
 func (cb *CoreCommandBuffer) ReleaseTrackers() {
+	cb.mutable.recycleTrackers()
 	cb.mutable = nil
 }
 
