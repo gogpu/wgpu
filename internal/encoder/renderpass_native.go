@@ -138,7 +138,7 @@ func (p *RenderPassEncoder) SetBindGroup(index uint32, group *resource.BindGroup
 		return
 	}
 	p.binder.SetGroup(index, group, offsets)
-	p.trackBindGroup(group)
+	trackBindGroup(p.encoder, group)
 	// A render pass is one usage scope: every bind group set in it counts.
 	if err := p.core.MergeBindGroup(group.Usages()); err != nil {
 		p.encoder.SetError(fmt.Errorf("wgpu: RenderPass.SetBindGroup: index %d: %w", index, err))
@@ -148,24 +148,48 @@ func (p *RenderPassEncoder) SetBindGroup(index uint32, group *resource.BindGroup
 	}
 }
 
-// trackBindGroup keeps a bind group used in the pass and its buffers alive
+// trackBindGroup keeps a bind group used in a pass and its buffers alive
 // until the GPU completes the submission, and records the group for
-// submit-time validation.
-func (p *RenderPassEncoder) trackBindGroup(group *resource.BindGroup) {
-	p.trackRef(group.Ref())
+// submit-time validation. The render and the compute pass share it.
+//
+// The references are taken once per encoder: a group already recorded in
+// usedBindGroups has them. Every path that records a group takes them with it
+// (this function, and ExecuteBundles through the bundle's references, which
+// hold each of its groups and their buffers), so a group set again in a later
+// draw or pass only costs the lookup. Rust wgpu-core keeps one Arc per
+// resource in the command buffer's trackers the same way.
+func trackBindGroup(e *CommandEncoder, group *resource.BindGroup) {
+	if _, seen := e.usedBindGroups[group]; seen {
+		return
+	}
+	e.TrackRef(group.Ref())
 	// Clone individual buffer ResourceRefs to keep them alive until GPU completes.
 	// Matches Rust wgpu merge_bind_group → ResourceMetadata.insert(Arc<Buffer>).
 	// Without this, Buffer.Release() before Submit can HAL-destroy buffers
 	// that are still referenced by a pending command buffer.
 	for _, buf := range group.BoundBuffers() {
 		if cb := buf.CoreBuffer(); cb != nil && cb.Ref != nil {
-			p.trackRef(cb.Ref)
+			e.TrackRef(cb.Ref)
 		}
 	}
 	// Track bind group itself for submit-time validation (VAL-B5 and, via
 	// group.boundBuffers/boundTextures, VAL-A6). The group's own slices are
 	// walked at Submit, so there is nothing to fan out here.
-	p.encoder.TrackBindGroup(group)
+	e.TrackBindGroup(group)
+}
+
+// trackBuffer keeps a buffer a pass binds or reads (vertex, index, indirect
+// and count buffers) alive until the GPU completes the submission, and
+// records it for submit-time validation (VAL-A6). Like trackBindGroup it takes
+// the reference once per encoder: every path that records a buffer in
+// usedBuffers takes its reference with it (the passes, the copy commands, and
+// ExecuteBundles through the bundle's references).
+func trackBuffer(e *CommandEncoder, buffer *resource.Buffer) {
+	if _, seen := e.usedBuffers[buffer]; seen {
+		return
+	}
+	e.TrackRef(buffer.CoreBuffer().Ref)
+	e.TrackBuffer(buffer)
 }
 
 // flushBindGroups binds the bind groups whose backend binding is stale, right
@@ -185,8 +209,7 @@ func (p *RenderPassEncoder) SetVertexBuffer(slot uint32, buffer *resource.Buffer
 	if slot+1 > p.vertexBufferCount {
 		p.vertexBufferCount = slot + 1
 	}
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 	p.core.SetVertexBuffer(slot, buffer.CoreBuffer(), offset)
 	if p.test != nil {
 		p.test.VertexBufferBound(p.testPass, slot, buffer.Label(), offset, buffer.Size())
@@ -201,8 +224,7 @@ func (p *RenderPassEncoder) SetIndexBuffer(buffer *resource.Buffer, format gputy
 	}
 	p.indexBufferSet = true
 	p.indexBufferFormat = format
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 	p.core.SetIndexBuffer(buffer.CoreBuffer(), format, offset)
 	if p.test != nil {
 		p.test.IndexBufferBound(p.testPass, buffer.Label(), format, offset, buffer.Size())
@@ -374,8 +396,7 @@ func (p *RenderPassEncoder) MultiDrawIndirect(buffer *resource.Buffer, offset ui
 			offset, drawCount, buffer.Size(), core.ErrDrawIndirectBufferOverrun))
 		return
 	}
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 	p.flushBindGroups()
 	p.core.MultiDrawIndirect(buffer.CoreBuffer(), offset, drawCount)
 }
@@ -447,8 +468,7 @@ func (p *RenderPassEncoder) MultiDrawIndexedIndirect(buffer *resource.Buffer, of
 			offset, drawCount, buffer.Size(), core.ErrDrawIndirectBufferOverrun))
 		return
 	}
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 	p.flushBindGroups()
 	p.core.MultiDrawIndexedIndirect(buffer.CoreBuffer(), offset, drawCount)
 }
