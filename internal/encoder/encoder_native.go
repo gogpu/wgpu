@@ -998,25 +998,48 @@ func (e *CommandEncoder) Finish() (*CommandBuffer, error) {
 	return cb, nil
 }
 
-// attachmentHALTextures maps the core views created for one render pass to
-// the HAL texture of their parent texture handle. It backs
+// renderPassConversion holds one converted render pass descriptor: the core
+// descriptor, its attachments, and the HAL texture of the parent texture
+// handle of each attachment view. It backs
 // core.RenderPassDescriptor.ResolveAttachmentTexture: the texture is the
 // authority for the current HAL handle (a borrowed surface texture shares one
 // core Texture across swapchain images).
-type attachmentHALTextures map[*core.TextureView]hal.Texture
+//
+// A pass has a few attachments, so the attachments and the view-to-texture
+// list live inline: the conversion is one allocation for a typical pass, and
+// a pass with more attachments grows the slices past the inline arrays.
+type renderPassConversion struct {
+	desc        core.RenderPassDescriptor
+	colors      [2]core.RenderPassColorAttachment
+	depth       core.RenderPassDepthStencilAttachment
+	textures    []attachmentHALTexture
+	texturesBuf [3]attachmentHALTexture
+}
+
+// attachmentHALTexture is a core view created for a render pass and the HAL
+// texture of its parent texture handle.
+type attachmentHALTexture struct {
+	view    *core.TextureView
+	texture hal.Texture
+}
 
 // convert creates the core view for v and remembers its parent HAL texture.
-func (m attachmentHALTextures) convert(v *resource.TextureView) *core.TextureView {
+func (c *renderPassConversion) convert(v *resource.TextureView) *core.TextureView {
 	cv := resource.CoreTextureViewFrom(v)
 	if v.Parent() != nil {
-		m[cv] = v.Parent().ResolveHAL()
+		c.textures = append(c.textures, attachmentHALTexture{view: cv, texture: v.Parent().ResolveHAL()})
 	}
 	return cv
 }
 
 // resolve returns the HAL texture recorded for a converted view.
-func (m attachmentHALTextures) resolve(view *core.TextureView) hal.Texture {
-	return m[view]
+func (c *renderPassConversion) resolve(view *core.TextureView) hal.Texture {
+	for i := range c.textures {
+		if c.textures[i].view == view {
+			return c.textures[i].texture
+		}
+	}
+	return nil
 }
 
 // convertRenderPassDesc converts the encoder's render pass descriptor to the
@@ -1029,12 +1052,15 @@ func convertRenderPassDesc(desc *RenderPassDescriptor) *core.RenderPassDescripto
 		return &core.RenderPassDescriptor{}
 	}
 
-	halTextures := make(attachmentHALTextures, len(desc.ColorAttachments)+1)
-	coreDesc := &core.RenderPassDescriptor{
-		Label:                    desc.Label,
-		ResolveAttachmentTexture: halTextures.resolve,
-	}
+	c := &renderPassConversion{}
+	c.textures = c.texturesBuf[:0]
+	coreDesc := &c.desc
+	coreDesc.Label = desc.Label
+	coreDesc.ResolveAttachmentTexture = c.resolve
 
+	if len(desc.ColorAttachments) > 0 {
+		coreDesc.ColorAttachments = c.colors[:0]
+	}
 	for _, ca := range desc.ColorAttachments {
 		coreCA := core.RenderPassColorAttachment{
 			DepthSlice: ca.DepthSlice,
@@ -1043,17 +1069,17 @@ func convertRenderPassDesc(desc *RenderPassDescriptor) *core.RenderPassDescripto
 			ClearValue: ca.ClearValue,
 		}
 		if ca.View != nil {
-			coreCA.View = halTextures.convert(ca.View)
+			coreCA.View = c.convert(ca.View)
 		}
 		if ca.ResolveTarget != nil {
-			coreCA.ResolveTarget = halTextures.convert(ca.ResolveTarget)
+			coreCA.ResolveTarget = c.convert(ca.ResolveTarget)
 		}
 		coreDesc.ColorAttachments = append(coreDesc.ColorAttachments, coreCA)
 	}
 
 	if desc.DepthStencilAttachment != nil {
 		ds := desc.DepthStencilAttachment
-		coreDSA := &core.RenderPassDepthStencilAttachment{
+		c.depth = core.RenderPassDepthStencilAttachment{
 			DepthLoadOp:       ds.DepthLoadOp,
 			DepthStoreOp:      ds.DepthStoreOp,
 			DepthClearValue:   ds.DepthClearValue,
@@ -1064,9 +1090,9 @@ func convertRenderPassDesc(desc *RenderPassDescriptor) *core.RenderPassDescripto
 			StencilReadOnly:   ds.StencilReadOnly,
 		}
 		if ds.View != nil {
-			coreDSA.View = halTextures.convert(ds.View)
+			c.depth.View = c.convert(ds.View)
 		}
-		coreDesc.DepthStencilAttachment = coreDSA
+		coreDesc.DepthStencilAttachment = &c.depth
 	}
 
 	if writes := desc.TimestampWrites; writes != nil {
