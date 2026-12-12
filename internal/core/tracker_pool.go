@@ -30,18 +30,11 @@ var (
 
 // newCommandBufferMutable returns the mutable state of a new command encoder
 // with empty trackers taken from the pools.
+// Both pools have New and only ever hold their own tracker type.
 func newCommandBufferMutable() *CommandBufferMutable {
-	textures, _ := encoderTextureTrackerPool.Get().(*track.EncoderTextureTracker)
-	if textures == nil {
-		textures = track.NewEncoderTextureTracker()
-	}
-	buffers, _ := encoderBufferTrackerPool.Get().(*track.EncoderBufferTracker)
-	if buffers == nil {
-		buffers = track.NewEncoderBufferTracker()
-	}
 	return &CommandBufferMutable{
-		textureTracker: textures,
-		bufferTracker:  buffers,
+		textureTracker: encoderTextureTrackerPool.Get().(*track.EncoderTextureTracker),
+		bufferTracker:  encoderBufferTrackerPool.Get().(*track.EncoderBufferTracker),
 	}
 }
 
