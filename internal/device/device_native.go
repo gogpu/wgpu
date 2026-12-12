@@ -796,9 +796,30 @@ func buildBindGroupValidationInfos(entries []BindGroupEntry) (
 	[]core.BindGroupSamplerInfo,
 	[]core.BindGroupTextureInfo,
 ) {
+	var buffers, samplers, textures int
+	for i := range entries {
+		if entries[i].Buffer != nil {
+			buffers++
+		}
+		if entries[i].Sampler != nil {
+			samplers++
+		}
+		if entries[i].TextureView != nil && entries[i].TextureView.Parent() != nil {
+			textures++
+		}
+	}
 	var bufferInfos []core.BindGroupBufferInfo
 	var samplerInfos []core.BindGroupSamplerInfo
 	var textureInfos []core.BindGroupTextureInfo
+	if buffers > 0 {
+		bufferInfos = make([]core.BindGroupBufferInfo, 0, buffers)
+	}
+	if samplers > 0 {
+		samplerInfos = make([]core.BindGroupSamplerInfo, 0, samplers)
+	}
+	if textures > 0 {
+		textureInfos = make([]core.BindGroupTextureInfo, 0, textures)
+	}
 	for _, entry := range entries {
 		if entry.Buffer != nil {
 			bufferInfos = append(bufferInfos, core.BindGroupBufferInfo{
@@ -830,14 +851,23 @@ func buildBindGroupValidationInfos(entries []BindGroupEntry) (
 }
 
 func buildLateBufferBindingInfos(layoutEntries []gputypes.BindGroupLayoutEntry, entries []BindGroupEntry) []resource.LateBufferBindingInfo {
-	entryMap := buildBindGroupEntryMap(entries)
-	var lateInfos []resource.LateBufferBindingInfo
+	late := 0
+	for i := range layoutEntries {
+		if isLateSizedBufferLayout(&layoutEntries[i]) {
+			late++
+		}
+	}
+	if late == 0 {
+		return nil
+	}
+	entryByBinding := newBindGroupEntryFinder(entries)
+	lateInfos := make([]resource.LateBufferBindingInfo, 0, late)
 	for _, layoutEntry := range layoutEntries {
-		if layoutEntry.Buffer == nil || layoutEntry.Buffer.MinBindingSize != 0 {
+		if !isLateSizedBufferLayout(&layoutEntry) {
 			continue
 		}
 		var boundSize uint64
-		if bgEntry, ok := entryMap[layoutEntry.Binding]; ok && bgEntry.Buffer != nil {
+		if bgEntry := entryByBinding.find(layoutEntry.Binding); bgEntry != nil && bgEntry.Buffer != nil {
 			boundSize = bgEntry.Size
 			if boundSize == 0 {
 				bufSize := bgEntry.Buffer.Size()
@@ -852,6 +882,12 @@ func buildLateBufferBindingInfos(layoutEntries []gputypes.BindGroupLayoutEntry, 
 		})
 	}
 	return lateInfos
+}
+
+// isLateSizedBufferLayout reports whether a layout entry is a buffer whose
+// minimum binding size comes from the shader (MinBindingSize 0).
+func isLateSizedBufferLayout(layoutEntry *gputypes.BindGroupLayoutEntry) bool {
+	return layoutEntry.Buffer != nil && layoutEntry.Buffer.MinBindingSize == 0
 }
 
 // cloneBindGroupResourceRefs clones the references of every texture view and
@@ -877,8 +913,23 @@ func cloneBindGroupResourceRefs(entries []BindGroupEntry) []*core.ResourceRef {
 }
 
 func collectBindGroupResources(entries []BindGroupEntry) ([]*resource.Buffer, []*resource.Texture) {
+	var bufferCount, textureCount int
+	for i := range entries {
+		if entries[i].Buffer != nil {
+			bufferCount++
+		}
+		if entries[i].TextureView != nil && entries[i].TextureView.Parent() != nil {
+			textureCount++
+		}
+	}
 	var buffers []*resource.Buffer
 	var textures []*resource.Texture
+	if bufferCount > 0 {
+		buffers = make([]*resource.Buffer, 0, bufferCount)
+	}
+	if textureCount > 0 {
+		textures = make([]*resource.Texture, 0, textureCount)
+	}
 	for i := range entries {
 		if entries[i].Buffer != nil {
 			buffers = append(buffers, entries[i].Buffer)
@@ -890,14 +941,42 @@ func collectBindGroupResources(entries []BindGroupEntry) ([]*resource.Buffer, []
 	return buffers, textures
 }
 
-// buildBindGroupEntryMap builds a lookup map from binding index to BindGroupEntry
-// for efficient access during late buffer binding info construction.
-func buildBindGroupEntryMap(entries []BindGroupEntry) map[uint32]*BindGroupEntry {
-	m := make(map[uint32]*BindGroupEntry, len(entries))
-	for i := range entries {
-		m[entries[i].Binding] = &entries[i]
+// linearBindingSearchMax is the largest bind group, in entries, whose
+// entries are looked up by binding number with a linear search: cheaper
+// than building a map for the handful of entries of a typical group. Larger
+// groups (up to MaxBindingsPerBindGroup) keep the map.
+const linearBindingSearchMax = 32
+
+// bindGroupEntryFinder finds a bind group entry by binding number. When two
+// entries share a binding (validation rejects that first), the last one
+// wins, as in a map built in order.
+type bindGroupEntryFinder struct {
+	entries   []BindGroupEntry
+	byBinding map[uint32]*BindGroupEntry
+}
+
+func newBindGroupEntryFinder(entries []BindGroupEntry) bindGroupEntryFinder {
+	f := bindGroupEntryFinder{entries: entries}
+	if len(entries) > linearBindingSearchMax {
+		f.byBinding = make(map[uint32]*BindGroupEntry, len(entries))
+		for i := range entries {
+			f.byBinding[entries[i].Binding] = &entries[i]
+		}
 	}
-	return m
+	return f
+}
+
+// find returns the entry of binding, or nil.
+func (f bindGroupEntryFinder) find(binding uint32) *BindGroupEntry {
+	if f.byBinding != nil {
+		return f.byBinding[binding]
+	}
+	for i := len(f.entries) - 1; i >= 0; i-- {
+		if f.entries[i].Binding == binding {
+			return &f.entries[i]
+		}
+	}
+	return nil
 }
 
 // buildBindGroupUsages derives the usage of every buffer and texture binding
@@ -907,12 +986,27 @@ func buildBindGroupEntryMap(entries []BindGroupEntry) map[uint32]*BindGroupEntry
 // Reference: wgpu-core device/resource.rs create_buffer_binding /
 // create_texture_binding (the usages recorded in BindGroup.used)
 func buildBindGroupUsages(layoutEntries []gputypes.BindGroupLayoutEntry, entries []BindGroupEntry) *core.BindGroupUsages {
-	entryMap := buildBindGroupEntryMap(entries)
+	entryByBinding := newBindGroupEntryFinder(entries)
 	usages := &core.BindGroupUsages{}
+	var buffers, textures int
+	for i := range entries {
+		if entries[i].Buffer != nil {
+			buffers++
+		}
+		if entries[i].TextureView != nil {
+			textures++
+		}
+	}
+	if buffers > 0 {
+		usages.Buffers = make([]core.BindGroupBufferUse, 0, buffers)
+	}
+	if textures > 0 {
+		usages.Textures = make([]core.BindGroupTextureUse, 0, textures)
+	}
 	for i := range layoutEntries {
 		layoutEntry := &layoutEntries[i]
-		entry, ok := entryMap[layoutEntry.Binding]
-		if !ok {
+		entry := entryByBinding.find(layoutEntry.Binding)
+		if entry == nil {
 			continue
 		}
 		switch {
@@ -967,14 +1061,23 @@ func storageTextureUses(access gputypes.StorageTextureAccess) track.TextureUses 
 // sorted by binding number (Rust wgpu-core Device::create_bind_group sorts
 // dynamic_binding_info by binding_idx).
 func buildDynamicBindings(layoutEntries []gputypes.BindGroupLayoutEntry, entries []BindGroupEntry) []core.DynamicBinding {
-	entryMap := buildBindGroupEntryMap(entries)
-	var bindings []core.DynamicBinding
+	dynamic := 0
+	for i := range layoutEntries {
+		if layoutEntries[i].Buffer != nil && layoutEntries[i].Buffer.HasDynamicOffset {
+			dynamic++
+		}
+	}
+	if dynamic == 0 {
+		return nil
+	}
+	entryByBinding := newBindGroupEntryFinder(entries)
+	bindings := make([]core.DynamicBinding, 0, dynamic)
 	for _, layoutEntry := range layoutEntries {
 		if layoutEntry.Buffer == nil || !layoutEntry.Buffer.HasDynamicOffset {
 			continue
 		}
-		bgEntry, ok := entryMap[layoutEntry.Binding]
-		if !ok || bgEntry.Buffer == nil {
+		bgEntry := entryByBinding.find(layoutEntry.Binding)
+		if bgEntry == nil || bgEntry.Buffer == nil {
 			continue
 		}
 		bufSize := bgEntry.Buffer.Size()
