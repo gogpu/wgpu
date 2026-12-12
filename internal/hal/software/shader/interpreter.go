@@ -197,8 +197,8 @@ type interpreter struct {
 
 	// inv is the per-invocation scratch arena every frame of one invocation
 	// shares: callFunction gives a callee interp.inv. Composite backings,
-	// SubPointer objects and SampledImageValue boxes built while the
-	// invocation runs are bump-allocated from it and are never recycled
+	// SubPointer and BufferPointer objects and SampledImageValue boxes built
+	// while the invocation runs are bump-allocated from it and are never recycled
 	// within the invocation, so a Value built in a callee stays valid in the
 	// caller and after a return. A top-level interpreter owns ownInv and
 	// resets it in beginInvocation; the arena is reused only once the
@@ -216,6 +216,7 @@ type interpreter struct {
 const (
 	invArrayCap        = 64 // Value slots holding composite backings
 	invSubCap          = 32 // SubPointer objects, each with its inline index path
+	invBufPtrCap       = 64 // BufferPointer objects (storage and workgroup access chains)
 	invSampledImageCap = 16 // SampledImageValue boxes
 )
 
@@ -227,6 +228,8 @@ type invState struct {
 	arrayIdx   int
 	subs       []SubPointer
 	subIdx     int
+	bufPtrs    []BufferPointer
+	bufPtrIdx  int
 	sampled    []SampledImageValue
 	sampledIdx int
 }
@@ -241,10 +244,12 @@ func (interp *interpreter) beginInvocation() {
 	if inv.arrays == nil {
 		inv.arrays = make([]Value, invArrayCap)
 		inv.subs = make([]SubPointer, invSubCap)
+		inv.bufPtrs = make([]BufferPointer, invBufPtrCap)
 		inv.sampled = make([]SampledImageValue, invSampledImageCap)
 	}
 	inv.arrayIdx = 0
 	inv.subIdx = 0
+	inv.bufPtrIdx = 0
 	inv.sampledIdx = 0
 	interp.inv = inv
 }
@@ -280,6 +285,29 @@ func (interp *interpreter) allocSubPointer(parent *Pointer, n int) *SubPointer {
 	sp := &SubPointer{Parent: parent}
 	sp.setIndexes(n)
 	return sp
+}
+
+// allocBufferPointer returns a BufferPointer holding bp, from the invocation
+// arena when it has room and from the heap otherwise. Like a SubPointer, it is
+// never the same object as one allocated earlier in the invocation. A pointer
+// cannot outlive its invocation: SPIR-V logical addressing keeps pointer
+// values in SSA results, function arguments and Function or Private
+// variables, all of which belong to the invocation, and a store of a pointer
+// into buffer or workgroup memory writes bytes, not the object. The pointers
+// a binding or a workgroup variable starts from (resolveResource,
+// newWorkgroupMemory) outlive invocations and are not taken from here.
+func (interp *interpreter) allocBufferPointer(bp BufferPointer) *BufferPointer {
+	if inv := interp.inv; inv != nil && inv.bufPtrIdx < len(inv.bufPtrs) {
+		p := &inv.bufPtrs[inv.bufPtrIdx]
+		inv.bufPtrIdx++
+		*p = bp
+		return p
+	}
+	// A copy, not &bp: taking the parameter's address would move it to the
+	// heap on every call, the arena one included.
+	p := new(BufferPointer)
+	*p = bp
+	return p
 }
 
 // setIndexes points sp.Indexes at sp.inline for a short path, or at a fresh
@@ -1829,7 +1857,7 @@ func (interp *interpreter) bufferAccessChain(bp *BufferPointer, indexes []uint32
 		}
 	}
 
-	return &BufferPointer{Buffer: bp.Buffer, Offset: offset, Type: currentType, MatrixStride: matStride}
+	return interp.allocBufferPointer(BufferPointer{Buffer: bp.Buffer, Offset: offset, Type: currentType, MatrixStride: matStride})
 }
 
 // subPointerLoad reads the current value of a sub-element through the parent
