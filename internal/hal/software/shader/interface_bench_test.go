@@ -3,8 +3,12 @@
 package shader
 
 import (
+	"encoding/binary"
 	"errors"
 	"testing"
+
+	"github.com/gogpu/naga"
+	"github.com/gogpu/naga/spirv"
 )
 
 // interfaceWGSL is a vertex shader with the interface of a typical mesh
@@ -73,13 +77,7 @@ func TestExecuteIntoMatchesExecute(t *testing.T) {
 		}
 	}
 
-	discard := compileNaga(t, `
-@fragment
-fn fs_main(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    if p.x >= 0.0 { discard; }
-    return vec4f(1.0);
-}
-`)
+	discard := compileNaga(t, discardWGSL)
 	outputs[0xFFFF] = ValUint(7)
 	err = discard.ExecuteInto("fs_main", &ExecutionContext{}, outputs)
 	if !errors.Is(err, ErrDiscarded) {
@@ -88,4 +86,37 @@ fn fs_main(@builtin(position) p: vec4f) -> @location(0) vec4f {
 	if len(outputs) != 0 {
 		t.Fatalf("a discarded invocation left %d outputs, want none", len(outputs))
 	}
+
+	// WGSL discard as the software device compiles it: the invocation is
+	// demoted to a helper and runs to its end, then reports ErrDiscarded.
+	spirvBytes, err := naga.CompileWithOptions(discardWGSL, naga.CompileOptions{
+		SPIRV: spirv.Options{Version: spirv.Version1_3, DemoteToHelperInvocation: true},
+	})
+	if err != nil {
+		t.Fatalf("naga.CompileWithOptions: %v", err)
+	}
+	words := make([]uint32, len(spirvBytes)/4)
+	for i := range words {
+		words[i] = binary.LittleEndian.Uint32(spirvBytes[i*4:])
+	}
+	demote, err := ParseModule(words)
+	if err != nil {
+		t.Fatalf("ParseModule: %v", err)
+	}
+	outputs[0xFFFF] = ValUint(7)
+	if err := demote.ExecuteInto("fs_main", &ExecutionContext{}, outputs); !errors.Is(err, ErrDiscarded) {
+		t.Fatalf("ExecuteInto (demote) = %v, want ErrDiscarded", err)
+	}
+	if len(outputs) != 0 {
+		t.Fatalf("a demoted invocation left %d outputs, want none", len(outputs))
+	}
 }
+
+// discardWGSL discards every fragment.
+const discardWGSL = `
+@fragment
+fn fs_main(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    if p.x >= 0.0 { discard; }
+    return vec4f(1.0);
+}
+`
