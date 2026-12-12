@@ -3,6 +3,7 @@
 package wgpu
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -29,6 +30,7 @@ type copyRecordingEncoder struct {
 	bufferToBufferRegions, bufferToTextureRegions                      int
 	textureToBufferRegions, textureToTextureRegions                    int
 	lastBufferToTexture, lastTextureToBuffer                           []hal.BufferTextureCopy
+	lastTextureToTexture                                               []hal.TextureCopy
 }
 
 func (e *copyRecordingEncoder) CopyBufferToBuffer(_, _ hal.Buffer, regions []hal.BufferCopy) {
@@ -39,18 +41,19 @@ func (e *copyRecordingEncoder) CopyBufferToBuffer(_, _ hal.Buffer, regions []hal
 func (e *copyRecordingEncoder) CopyBufferToTexture(_ hal.Buffer, _ hal.Texture, regions []hal.BufferTextureCopy) {
 	e.bufferToTexture++
 	e.bufferToTextureRegions += len(regions)
-	e.lastBufferToTexture = regions
+	e.lastBufferToTexture = slices.Clone(regions) // the slice is the encoder's, valid only for the call
 }
 
 func (e *copyRecordingEncoder) CopyTextureToBuffer(_ hal.Texture, _ hal.Buffer, regions []hal.BufferTextureCopy) {
 	e.textureToBuffer++
 	e.textureToBufferRegions += len(regions)
-	e.lastTextureToBuffer = regions
+	e.lastTextureToBuffer = slices.Clone(regions) // the slice is the encoder's, valid only for the call
 }
 
 func (e *copyRecordingEncoder) CopyTextureToTexture(_, _ hal.Texture, regions []hal.TextureCopy) {
 	e.textureToTexture++
 	e.textureToTextureRegions += len(regions)
+	e.lastTextureToTexture = slices.Clone(regions) // the slice is the encoder's, valid only for the call
 }
 
 func newCopyRecordingDevice(t *testing.T) (*Device, *copyRecordingDevice) {
