@@ -115,12 +115,6 @@ type CommandBufferMutable struct {
 	// Reference: wgpu-core command/mod.rs CommandBufferMutable.trackers.buffers
 	bufferTracker *track.EncoderBufferTracker
 
-	// usedBuffers tracks buffer usage within this command buffer.
-	usedBuffers map[*Buffer]BufferUses
-
-	// usedTextures tracks texture usage within this command buffer.
-	usedTextures map[*Texture]TextureUses
-
 	// activePass is the current pass encoder (if any).
 	// This is either *CoreRenderPassEncoder or *CoreComputePassEncoder.
 	activePass any
@@ -294,8 +288,6 @@ func (d *Device) CreateCommandEncoder(label string) (*CoreCommandEncoder, error)
 		mutable: &CommandBufferMutable{
 			textureTracker: track.NewEncoderTextureTracker(),
 			bufferTracker:  track.NewEncoderBufferTracker(),
-			usedBuffers:    make(map[*Buffer]BufferUses),
-			usedTextures:   make(map[*Texture]TextureUses),
 		},
 		label:   label,
 		halOpen: true,
@@ -328,8 +320,6 @@ func (d *Device) CreateCommandEncoderWithHAL(halEncoder hal.CommandEncoder, labe
 		mutable: &CommandBufferMutable{
 			textureTracker: track.NewEncoderTextureTracker(),
 			bufferTracker:  track.NewEncoderBufferTracker(),
-			usedBuffers:    make(map[*Buffer]BufferUses),
-			usedTextures:   make(map[*Texture]TextureUses),
 		},
 		label:   label,
 		halOpen: true,
