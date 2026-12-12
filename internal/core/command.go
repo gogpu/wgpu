@@ -1228,15 +1228,28 @@ func (e *CoreCommandEncoder) convertRenderPassDescriptor(desc *RenderPassDescrip
 }
 
 // renderPassAttachmentScope is the texture part of one render pass's usage
-// scope, built from the pass attachments, plus the attachment views keyed by
+// scope, built from the pass attachments, plus the attachment views by
 // tracker index so transitions can be resolved to HAL textures.
 type renderPassAttachmentScope struct {
 	scope *track.TextureUsageScope
-	views map[track.TrackerIndex]*TextureView
+
+	// views holds the first attachment view of each texture, in attachment
+	// order. A pass has a few attachments, so a list searched in order beats
+	// a map; it starts in viewsBuf and grows past it only for passes with
+	// many attachments.
+	views    []renderPassAttachmentView
+	viewsBuf [4]renderPassAttachmentView
 
 	// resolveView is the descriptor's ResolveAttachmentTexture, nil for
 	// the views' parent textures.
 	resolveView func(view *TextureView) hal.Texture
+}
+
+// renderPassAttachmentView is an attachment view and the tracker index of its
+// texture.
+type renderPassAttachmentView struct {
+	index track.TrackerIndex
+	view  *TextureView
 }
 
 // buildRenderPassAttachmentScope builds the usage scope of a render pass from
@@ -1254,9 +1267,9 @@ type renderPassAttachmentScope struct {
 func buildRenderPassAttachmentScope(desc *RenderPassDescriptor) (*renderPassAttachmentScope, error) {
 	pass := &renderPassAttachmentScope{
 		scope:       track.NewTextureUsageScope(),
-		views:       make(map[track.TrackerIndex]*TextureView, len(desc.ColorAttachments)+1),
 		resolveView: desc.ResolveAttachmentTexture,
 	}
+	pass.views = pass.viewsBuf[:0]
 	for i := range desc.ColorAttachments {
 		ca := &desc.ColorAttachments[i]
 		if err := pass.add(ca.View, track.TextureUsesColorTarget); err != nil {
@@ -1288,8 +1301,19 @@ func (p *renderPassAttachmentScope) add(view *TextureView, usage track.TextureUs
 	if err := p.scope.SetSubresourceUsage(td.Index(), subresources, usage); err != nil {
 		return withTextureLabel(err, view.Parent)
 	}
-	if _, seen := p.views[td.Index()]; !seen {
-		p.views[td.Index()] = view
+	if p.view(td.Index()) == nil {
+		p.views = append(p.views, renderPassAttachmentView{index: td.Index(), view: view})
+	}
+	return nil
+}
+
+// view returns the attachment view of the texture of tracker index index, or
+// nil if no attachment is a view of it.
+func (p *renderPassAttachmentScope) view(index track.TrackerIndex) *TextureView {
+	for i := range p.views {
+		if p.views[i].index == index {
+			return p.views[i].view
+		}
 	}
 	return nil
 }
@@ -1297,15 +1321,20 @@ func (p *renderPassAttachmentScope) add(view *TextureView, usage track.TextureUs
 // resolveTexture returns the HAL texture of the attachment of tracker index
 // index, or nil if there is none or it is gone.
 func (p *renderPassAttachmentScope) resolveTexture(index track.TrackerIndex, guard SnatchGuard) hal.Texture {
-	view := p.views[index]
-	switch {
-	case view == nil:
+	view := p.view(index)
+	if view == nil {
 		return nil
-	case p.resolveView != nil:
-		return p.resolveView(view)
-	default:
-		return view.Parent.Raw(guard)
 	}
+	return p.resolveViewTexture(view, guard)
+}
+
+// resolveViewTexture returns the HAL texture an attachment view renders
+// into, or nil if it is gone.
+func (p *renderPassAttachmentScope) resolveViewTexture(view *TextureView, guard SnatchGuard) hal.Texture {
+	if p.resolveView != nil {
+		return p.resolveView(view)
+	}
+	return view.Parent.Raw(guard)
 }
 
 // transitionRenderPassAttachments applies the pass's attachment scope to the
@@ -1660,7 +1689,7 @@ func (p *CoreRenderPassEncoder) SetViewport(vp gputypes.Viewport) {
 	if p.ended {
 		return
 	}
-	if err := validateViewport(vp, p.device.Limits, p.label); err != nil {
+	if err := validateViewport(vp, p.device.Limits.MaxTextureDimension2D, p.label); err != nil {
 		p.encoder.SetError(fmt.Errorf("SetViewport: %w", err))
 		return
 	}

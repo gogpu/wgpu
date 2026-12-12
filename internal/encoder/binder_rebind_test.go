@@ -4,11 +4,14 @@ package encoder
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu/internal/core"
 	"github.com/gogpu/wgpu/internal/hal"
+	"github.com/gogpu/wgpu/internal/pipeline"
 	"github.com/gogpu/wgpu/internal/resource"
 )
 
@@ -170,4 +173,128 @@ func TestBinderBindValidRestores(t *testing.T) {
 	if b.ActiveGroup(1) == nil {
 		t.Error("activeGroup(1) is nil, want the group set at 1")
 	}
+}
+
+// TestBinderSetGroupUnchanged checks that setting the group and offsets a
+// slot already holds leaves the slot's backend binding current, while new
+// offsets, another group, or a set after reset rebind it.
+func TestBinderSetGroupUnchanged(t *testing.T) {
+	l := rebindLayout(true)
+	g, other := rebindGroup(l), rebindGroup(l)
+	var b Binder
+	pass := &recordingBindPass{}
+	b.UpdateExpectations([]*resource.BindGroupLayout{l})
+
+	if !b.SetGroup(0, g, []uint32{256}) {
+		t.Error("first SetGroup reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "first set", pass, 0)
+
+	if b.SetGroup(0, g, []uint32{256}) {
+		t.Error("SetGroup of the same group and offsets reported a change")
+	}
+	b.Flush(pass)
+	expectBound(t, "same group and offsets", pass)
+
+	if !b.SetGroup(0, g, []uint32{512}) {
+		t.Error("SetGroup with new offsets reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "new offsets", pass, 0)
+
+	if !b.SetGroup(0, other, []uint32{512}) {
+		t.Error("SetGroup of another group reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "another group", pass, 0)
+
+	b.reset()
+	b.UpdateExpectations([]*resource.BindGroupLayout{l})
+	if !b.SetGroup(0, other, []uint32{512}) {
+		t.Error("SetGroup after reset reported no change")
+	}
+	b.Flush(pass)
+	expectBound(t, "after reset", pass, 0)
+}
+
+// TestBinderChecksFollowState checks that the draw-time checks, which keep
+// their last success, report again as soon as a group, a pipeline layout or
+// the pipeline's late buffer sizes change, and after reset.
+func TestBinderChecksFollowState(t *testing.T) {
+	l0, l1 := rebindLayout(false), rebindLayout(true) // incompatible
+	g0 := resource.NewBindGroup(&resource.BindGroupInit{
+		HAL: &testHALBindGroup{}, Layout: l0,
+		LateBufferBindingInfos: []resource.LateBufferBindingInfo{{BindingIndex: 0, Size: 128}},
+	})
+	g1 := rebindGroup(l1)
+	var b Binder
+	late := func(size uint64) [core.MaxBindGroups]pipeline.LateSizedBufferGroup {
+		var groups [core.MaxBindGroups]pipeline.LateSizedBufferGroup
+		groups[0] = pipeline.LateSizedBufferGroup{ShaderSizes: []uint64{size}}
+		return groups
+	}
+	check := func(step string, wantCompat, wantLate bool) {
+		t.Helper()
+		for i := 0; i < 2; i++ { // the second call reads the cached result
+			if err := b.CheckCompatibility(); (err == nil) != wantCompat {
+				t.Errorf("%s: CheckCompatibility() = %v, want ok=%v", step, err, wantCompat)
+			}
+			if err := b.CheckLateBufferBindings(); (err == nil) != wantLate {
+				t.Errorf("%s: CheckLateBufferBindings() = %v, want ok=%v", step, err, wantLate)
+			}
+		}
+	}
+
+	b.UpdateExpectations([]*resource.BindGroupLayout{l0})
+	b.UpdateLateBufferBindingsFromPipeline(late(64))
+	b.SetGroup(0, g0, nil)
+	check("compatible group, large enough buffer", true, true)
+
+	b.SetGroup(0, g1, nil)
+	check("incompatible group", false, true)
+
+	b.SetGroup(0, g0, nil)
+	check("compatible group again", true, true)
+
+	b.UpdateLateBufferBindingsFromPipeline(late(256))
+	check("pipeline needs a larger buffer", true, false)
+
+	b.UpdateLateBufferBindingsFromPipeline(late(64))
+	check("pipeline fits again", true, true)
+
+	b.UpdateExpectations([]*resource.BindGroupLayout{l1})
+	check("pipeline layout changed", false, true)
+
+	b.reset()
+	b.UpdateExpectations([]*resource.BindGroupLayout{l0})
+	check("after reset, no group", false, true)
+}
+
+// TestBinderSetGroupOutOfRange checks that a group set at an index past
+// MaxBindGroups is refused without touching the binder: SetGroup reports no
+// change, the slots and their payloads stay as they were, and the next flush
+// binds nothing.
+func TestBinderSetGroupOutOfRange(t *testing.T) {
+	l := rebindLayout(true)
+	g := rebindGroup(l)
+	var b Binder
+	pass := &recordingBindPass{}
+	b.UpdateExpectations([]*resource.BindGroupLayout{l})
+	b.SetGroup(0, g, []uint32{256})
+	b.Flush(pass)
+	expectBound(t, "first set", pass, 0)
+	if err := b.CheckCompatibility(); err != nil {
+		t.Fatalf("CheckCompatibility() = %v", err)
+	}
+	before := b
+
+	if b.SetGroup(core.MaxBindGroups, rebindGroup(l), []uint32{512}) {
+		t.Error("SetGroup past MaxBindGroups reported a change")
+	}
+	if !reflect.DeepEqual(b, before) {
+		t.Errorf("SetGroup past MaxBindGroups changed the binder:\n got %+v\nwant %+v", b, before)
+	}
+	b.Flush(pass)
+	expectBound(t, "after the refused set", pass)
 }
