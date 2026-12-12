@@ -66,6 +66,16 @@ type Queue struct {
 	// the call, and its entries are cleared after each use so a spent list
 	// does not pin command buffers.
 	submitList []hal.CommandBuffer
+
+	// writeDst, writeLayout and writeSize hold the HAL form of the write
+	// writeTextureLocked passes down, so the pointers the HAL takes point
+	// here instead of at three new heap objects per call. Only
+	// writeTextureLocked uses them, with mu held. Every backend and the
+	// pending writes read them during the call and keep copies, never the
+	// pointers; writeDst's texture is cleared after each write.
+	writeDst    hal.ImageCopyTexture
+	writeLayout hal.ImageDataLayout
+	writeSize   hal.Extent3D
 }
 
 // transitRecording is one barrier command buffer and the pooled encoder that
@@ -510,15 +520,19 @@ func (q *Queue) submitOneUnderLock(cb *encoder.CommandBuffer) error {
 // writeTextureLocked writes a validated upload with q.mu held: into the
 // pending writes (DX12/Vulkan/Metal) or at once through the HAL.
 func (q *Queue) writeTextureLocked(dst *ImageCopyTexture, data []byte, layout *ImageDataLayout, size *Extent3D) error {
-	halDst := dst.toHAL()
-	halLayout := layout.toHAL()
-	halSize := size.toHAL()
+	halDst := dst.toHALInto(&q.writeDst)
+	q.writeLayout = layout.toHAL()
+	q.writeSize = size.toHAL()
 
+	var err error
 	if q.pending != nil {
-		return q.pending.WriteTexture(dst.Texture, halDst, data, &halLayout, &halSize)
+		err = q.pending.WriteTexture(dst.Texture, halDst, data, &q.writeLayout, &q.writeSize)
+	} else {
+		err = q.hal.WriteTexture(halDst, data, &q.writeLayout, &q.writeSize)
 	}
-
-	return q.hal.WriteTexture(halDst, data, &halLayout, &halSize)
+	// Drop the texture reference so the idle queue does not pin it.
+	q.writeDst.Texture = nil
+	return err
 }
 
 // stencilUploadLabel is the debug label of the encoder the queue records the
