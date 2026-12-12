@@ -215,3 +215,55 @@ func TestRenderPassTracksEachResourceOnce(t *testing.T) {
 	}
 	cmd.Release()
 }
+
+// TestRenderPassIndexBufferChanges checks that SetIndexBuffer skips only an
+// exact repeat: another format, another offset or another buffer each reach
+// the backend, and repeating the new binding is skipped again.
+func TestRenderPassIndexBufferChanges(t *testing.T) {
+	s := newRedundantStateScene(t)
+	other, err := s.device.CreateBuffer(&BufferDescriptor{Size: 256, Usage: BufferUsageIndex})
+	if err != nil {
+		t.Fatalf("CreateBuffer: %v", err)
+	}
+	encoder, err := s.device.CreateCommandEncoder(nil)
+	if err != nil {
+		t.Fatalf("CreateCommandEncoder: %v", err)
+	}
+	pass, err := encoder.BeginRenderPass(&RenderPassDescriptor{})
+	if err != nil {
+		t.Fatalf("BeginRenderPass: %v", err)
+	}
+	pass.SetIndexBuffer(s.index, gputypes.IndexFormatUint16, 0)
+	pass.SetIndexBuffer(s.index, gputypes.IndexFormatUint16, 0) // repeat
+	pass.SetIndexBuffer(s.index, gputypes.IndexFormatUint32, 0) // format
+	pass.SetIndexBuffer(s.index, gputypes.IndexFormatUint32, 0) // repeat
+	pass.SetIndexBuffer(s.index, gputypes.IndexFormatUint32, 8) // offset
+	pass.SetIndexBuffer(other, gputypes.IndexFormatUint32, 8)   // buffer
+	pass.SetIndexBuffer(other, gputypes.IndexFormatUint32, 8)   // repeat
+	if err := pass.End(); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	// Both buffers are tracked for the command buffer.
+	used := encoder.impl.UsedBuffers()
+	if _, ok := used[s.index.impl]; !ok {
+		t.Error("first index buffer is not tracked")
+	}
+	if _, ok := used[other.impl]; !ok {
+		t.Error("second index buffer is not tracked")
+	}
+	cmd, err := encoder.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	defer cmd.Release()
+
+	want := []string{
+		"SetIndexBuffer(Uint16, 0)",
+		"SetIndexBuffer(Uint32, 0)",
+		"SetIndexBuffer(Uint32, 8)",
+		"SetIndexBuffer(Uint32, 8)",
+	}
+	if !slices.Equal(s.pass.calls, want) {
+		t.Errorf("backend calls:\n got %q\nwant %q", s.pass.calls, want)
+	}
+}

@@ -4,6 +4,7 @@ package encoder
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -268,4 +269,32 @@ func TestBinderChecksFollowState(t *testing.T) {
 	b.reset()
 	b.UpdateExpectations([]*resource.BindGroupLayout{l0})
 	check("after reset, no group", false, true)
+}
+
+// TestBinderSetGroupOutOfRange checks that a group set at an index past
+// MaxBindGroups is refused without touching the binder: SetGroup reports no
+// change, the slots and their payloads stay as they were, and the next flush
+// binds nothing.
+func TestBinderSetGroupOutOfRange(t *testing.T) {
+	l := rebindLayout(true)
+	g := rebindGroup(l)
+	var b Binder
+	pass := &recordingBindPass{}
+	b.UpdateExpectations([]*resource.BindGroupLayout{l})
+	b.SetGroup(0, g, []uint32{256})
+	b.Flush(pass)
+	expectBound(t, "first set", pass, 0)
+	if err := b.CheckCompatibility(); err != nil {
+		t.Fatalf("CheckCompatibility() = %v", err)
+	}
+	before := b
+
+	if b.SetGroup(core.MaxBindGroups, rebindGroup(l), []uint32{512}) {
+		t.Error("SetGroup past MaxBindGroups reported a change")
+	}
+	if !reflect.DeepEqual(b, before) {
+		t.Errorf("SetGroup past MaxBindGroups changed the binder:\n got %+v\nwant %+v", b, before)
+	}
+	b.Flush(pass)
+	expectBound(t, "after the refused set", pass)
 }
