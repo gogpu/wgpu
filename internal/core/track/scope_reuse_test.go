@@ -161,3 +161,70 @@ func TestEncoderTrackers_Reset(t *testing.T) {
 		t.Fatalf("index 2 after merge = %v, want CopyDst (not in this command buffer)", got)
 	}
 }
+
+// TestUsageScopes_ReplaceUsageOwnsIndex checks that ReplaceUsage on an index
+// the scope does not own yet puts it on the used list: the trackers that
+// consume the scope see it, and Clear forgets it. Replacing an owned index
+// must not list it twice.
+func TestUsageScopes_ReplaceUsageOwnsIndex(t *testing.T) {
+	const high TrackerIndex = 4096
+
+	buffers := NewBufferUsageScope()
+	buffers.ReplaceUsage(high, BufferUsesCopyDst)
+	buffers.ReplaceUsage(high, BufferUsesCopySrc)
+	if len(buffers.used) != 1 {
+		t.Fatalf("used = %v, want one entry for index %d", buffers.used, high)
+	}
+	encBuffers := NewEncoderBufferTracker()
+	encBuffers.SetSingle(high, BufferUsesCopyDst)
+	transitions := encBuffers.SetFromScope(buffers)
+	if len(transitions) != 1 || transitions[0].Index != high || transitions[0].Usage.To != BufferUsesCopySrc {
+		t.Fatalf("buffer transitions = %+v, want CopyDst -> CopySrc on %d", transitions, high)
+	}
+	buffers.Clear()
+	if buffers.IsUsed(high) || len(buffers.used) != 0 {
+		t.Fatal("Clear left the replaced buffer usage in the scope")
+	}
+	if got := encBuffers.SetFromScope(buffers); len(got) != 0 {
+		t.Fatalf("cleared scope produced transitions %+v", got)
+	}
+
+	textures := NewTextureUsageScope()
+	textures.ReplaceUsage(high, TextureUsesCopyDst)
+	textures.ReplaceUsage(high, TextureUsesResource)
+	if len(textures.used) != 1 {
+		t.Fatalf("used = %v, want one entry for index %d", textures.used, high)
+	}
+	encTextures := NewEncoderTextureTracker()
+	encTextures.AppendSingle(nil, high, TextureSelector{}, TextureUsesCopyDst)
+	textureTransitions := encTextures.SetFromScope(textures)
+	if len(textureTransitions) != 1 || textureTransitions[0].Index != high ||
+		textureTransitions[0].Usage.From != TextureUsesCopyDst || textureTransitions[0].Usage.To != TextureUsesResource {
+		t.Fatalf("texture transitions = %+v, want CopyDst -> Resource on %d", textureTransitions, high)
+	}
+	device := NewTextureTracker()
+	device.InsertSingle(high, TextureUsesCopyDst)
+	if got := device.Merge(textures); len(got) != 1 || got[0].Usage.To != TextureUsesResource {
+		t.Fatalf("device merge = %+v, want one transition to Resource", got)
+	}
+	textures.Clear()
+	if textures.IsUsed(high) || !textures.IsEmpty() || len(textures.used) != 0 {
+		t.Fatal("Clear left the replaced texture usage in the scope")
+	}
+	if got := encTextures.SetFromScope(textures); len(got) != 0 {
+		t.Fatalf("cleared scope produced transitions %+v", got)
+	}
+}
+
+// TestEncoderTrackers_AppendFromNilScope checks that applying no scope
+// leaves the caller's list as it is.
+func TestEncoderTrackers_AppendFromNilScope(t *testing.T) {
+	bufferList := []PendingTransition{{Index: 1}}
+	if got := NewEncoderBufferTracker().AppendFromScope(bufferList, nil); len(got) != 1 || got[0].Index != 1 {
+		t.Fatalf("buffer AppendFromScope(nil) = %+v, want the list unchanged", got)
+	}
+	textureList := []TexturePendingTransition{{Index: 2}}
+	if got := NewEncoderTextureTracker().AppendFromScope(textureList, nil); len(got) != 1 || got[0].Index != 2 {
+		t.Fatalf("texture AppendFromScope(nil) = %+v, want the list unchanged", got)
+	}
+}
