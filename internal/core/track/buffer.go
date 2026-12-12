@@ -3,6 +3,8 @@
 package track
 
 import (
+	"slices"
+
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/hal"
 )
@@ -164,9 +166,7 @@ func (t *BufferTracker) Size() int {
 
 // ensureSize grows the state vector if needed.
 func (t *BufferTracker) ensureSize(size int) {
-	for len(t.states) < size {
-		t.states = append(t.states, BufferState{})
-	}
+	t.states = growZeroed(t.states, size)
 }
 
 // Merge merges usage from scope into tracker, returning needed transitions.
@@ -333,9 +333,7 @@ func (s *BufferUsageScope) Clear() {
 
 // ensureSize grows the state vector if needed.
 func (s *BufferUsageScope) ensureSize(size int) {
-	for len(s.states) < size {
-		s.states = append(s.states, BufferState{})
-	}
+	s.states = growZeroed(s.states, size)
 }
 
 // PendingTransition represents a state transition that needs a barrier.
@@ -402,9 +400,7 @@ func NewResourceMetadata() ResourceMetadata {
 
 // SetOwned marks a resource as owned/not owned.
 func (m *ResourceMetadata) SetOwned(index TrackerIndex, owned bool) {
-	for int(index) >= len(m.owned) {
-		m.owned = append(m.owned, false)
-	}
+	m.owned = growZeroed(m.owned, int(index)+1)
 
 	wasOwned := m.owned[index]
 	m.owned[index] = owned
@@ -436,4 +432,18 @@ func (m *ResourceMetadata) Clear() {
 		m.owned[i] = false
 	}
 	m.count = 0
+}
+
+// growZeroed returns s grown to length size if it is shorter, the new
+// elements zeroed, in one step: growing to a high tracker index one element
+// at a time looped once per index and copied the vector once per capacity
+// doubling.
+func growZeroed[T any](s []T, size int) []T {
+	n := len(s)
+	if size <= n {
+		return s
+	}
+	s = slices.Grow(s, size-n)[:size]
+	clear(s[n:])
+	return s
 }
