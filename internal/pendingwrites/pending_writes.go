@@ -46,6 +46,12 @@ type Writes struct {
 	// buffer writes. nil for non-batching backends.
 	belt *staging.Belt
 
+	// textureOffsetAlignment is the alignment of a texture write's staging
+	// offset: the row pitch alignment, or the backend's
+	// hal.Alignments.BufferCopyOffset where that is larger (512 on D3D12,
+	// D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT).
+	textureOffsetAlignment uint64
+
 	// encoder is the shared command encoder for recording copy commands.
 	// nil until the first write in a batch. Acquired from pool by activate().
 	encoder hal.CommandEncoder
@@ -133,15 +139,18 @@ type inflightSubmission struct {
 // that do not implement the interface, the default 64MB cap is used.
 //
 // tracker is the device tracker that batched writes update (nil in unit tests
-// that do not exercise barriers).
-func New(halDevice hal.Device, halQueue hal.Queue, pool core.HalEncoderPool, tracker *core.DeviceTracker) *Writes {
+// that do not exercise barriers). alignments are the adapter's
+// (hal.Capabilities.AlignmentsMask); texture writes place their staging at
+// alignments.BufferCopyOffset, as Rust wgpu-core places a write_texture's.
+func New(halDevice hal.Device, halQueue hal.Queue, pool core.HalEncoderPool, tracker *core.DeviceTracker, alignments hal.Alignments) *Writes {
 	pw := &Writes{
-		halDevice:    halDevice,
-		halQueue:     halQueue,
-		tracker:      tracker,
-		dstBuffers:   make(map[hal.Buffer]struct{}),
-		dstTextures:  make(map[hal.Texture][]*resource.Texture),
-		usesBatching: halQueue.SupportsCommandBufferCopies(),
+		halDevice:              halDevice,
+		halQueue:               halQueue,
+		tracker:                tracker,
+		dstBuffers:             make(map[hal.Buffer]struct{}),
+		dstTextures:            make(map[hal.Texture][]*resource.Texture),
+		usesBatching:           halQueue.SupportsCommandBufferCopies(),
+		textureOffsetAlignment: max(pendingWritesRowPitchAlignment, alignments.BufferCopyOffset),
 	}
 	if pw.usesBatching {
 		pw.pool = pool
@@ -336,8 +345,11 @@ func (pw *Writes) WriteTexture(
 	// otherwise writes into pw.alignBuf (grown on demand, never shrunk, reused each call).
 	stagingData := alignTextureDataInto(&pw.alignBuf, data, layout.Offset, bytesPerRow, alignedBytesPerRow, rowsPerImage, depthOrLayers, stagingSize)
 
-	// Allocate from staging belt (ring-buffer of reusable chunks).
-	alloc, err := pw.belt.Allocate(stagingSize, stagingData)
+	// Allocate from staging belt (ring-buffer of reusable chunks), at an
+	// offset the backend can copy into a texture from: D3D12 cannot place a
+	// footprint at an offset that is not a multiple of 512, and the copy
+	// would be dropped.
+	alloc, err := pw.belt.AllocateAligned(stagingSize, pw.textureOffsetAlignment, stagingData)
 	if err != nil {
 		return fmt.Errorf("wgpu: pending writes: staging belt allocate texture: %w", err)
 	}
