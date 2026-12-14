@@ -2,7 +2,8 @@ name: CI
 
 # CI Strategy:
 # - Tests run on Linux, macOS, and Windows (cross-platform GPU library)
-# - Go version: read from go.mod (go-version-file); GOTOOLCHAIN: local
+# - Go version: build and tool legs read go-version-file: go.mod; the test suite runs on the
+#   stable alias plus test-minimum on the go.mod floor; GOTOOLCHAIN: local everywhere
 # - Pure Go implementation via goffi (requires CGO_ENABLED=0 on Unix)
 # - Integration tests with Mesa software renderer on Linux
 #
@@ -32,6 +33,9 @@ permissions:
 env:
   # goffi requires CGO_ENABLED=0 for pure Go FFI on Unix
   CGO_ENABLED: 0
+  # Never download a newer Go behind our back: the job must run the Go it asked
+  # for, or the minimum and stable tests prove nothing.
+  GOTOOLCHAIN: local
 
 jobs:
   # Integration against canonical goffi and the released WebGPU Android surface
