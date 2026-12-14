@@ -81,7 +81,7 @@ public path only).
 
 ## Current Version
 
-v0.35.7 | Dependencies: naga v0.22.9, gpucontext v0.32.2, gputypes v0.9.3, goffi v0.6.9, webgpu v0.6.0
+v0.35.7 | Dependencies: naga v0.22.9, gpucontext v0.32.2, gputypes v0.9.3, goffi v0.6.9, webgpu v0.6.1
 
 ## Build & Test
 
