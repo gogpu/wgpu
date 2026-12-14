@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.9] - 2026-12-14
+
+### Fixed
+
+- **DX12: stage texture writes at the backend's copy offset alignment** (#510, by @samyfodil). A `Queue.WriteTexture`
+  in a pending-writes batch could be silently dropped when its staging offset was not a multiple of 512
+  (`D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`, the adapter's `hal.Alignments.BufferCopyOffset`): after a 15×465 RGBA8
+  write, the next write started at offset 119040 (256 mod 512), `planBufferTextureCopies` could not represent the
+  footprint and recorded no copy and no error. Texture writes now stage at `max(256, BufferCopyOffset)` through
+  `staging.Belt.AllocateAligned`, which aligns the allocation's start offset (Rust wgpu's `StagingBelt::allocate`
+  takes an alignment per call; Rust wgpu-core avoids the case by giving each `write_texture` its own staging buffer
+  at offset 0); buffer writes keep their 8-byte packing, and a failed write's rollback restores the offset including
+  the padding.
+
 ## [0.35.8] - 2026-12-14
 
 ### Fixed
