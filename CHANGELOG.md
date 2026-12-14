@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Go 1.27 floor.** Requires Go 1.27 or newer (was Go 1.25). Go 1.25 is out of support since 1.27 shipped, 1.26
+  leaves the support window when 1.28 ships (~Feb 2027), and one supported version keeps the CI matrix honest.
+  `go.mod` moves to `go 1.27.0` (the `tools/` module follows in the same change), and the README requirements line
+  follows. CI pins `GOTOOLCHAIN: local`: the build and tool legs read `go-version-file: go.mod` (the Android preview
+  included), the test suite runs on the `stable` alias plus a `test-minimum` job on the `go.mod` floor, and
+  `readme-parity` keeps `go.mod` and the README line in agreement. PATCH-level: the public interface is unchanged.
+- **Dependency: naga v0.22.9** (dependency update, PATCH). The Go 1.27-floor release of the shader compiler (the
+  floor raise plus HLSL and SPIR-V codegen allocation cuts).
+- **Dependency: gputypes v0.9.3** (dependency update, PATCH). The Go 1.27-floor release of the shared type
+  definitions; public API unchanged.
+- **Dependency: gpucontext v0.32.2** (dependency update, PATCH). The Go 1.27-floor release of the shared
+  interfaces; public API unchanged.
+- **Dependency: go-webgpu/goffi v0.6.9** (dependency update, PATCH). The Go 1.27-floor release of the FFI layer:
+  the opt-in `goffi_cgo_dl` Linux cgo bridge, NetBSD amd64/arm64, descriptor validation, Windows `GetLastError`
+  as errno (42 argument slots), the fakecgo spill slots, the System V scalar fast path, a variadic AL fix,
+  no per-call allocation in the arm64 layout, and `ErrNoCgoRuntime`.
 - **Dependency: go-webgpu/webgpu v0.6.0** (dependency update, PATCH; the `-tags rust` build only — the default build
   does not import the binding). The binding's device-scoped error scopes and device-lost API: `PushErrorScope`
   returns an error, `PopErrorScope() (*GPUError, error)` replaces `PopErrorScopeAsync`, `ErrErrorScopeEmpty` names
