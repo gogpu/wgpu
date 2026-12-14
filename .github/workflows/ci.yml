@@ -2,7 +2,7 @@ name: CI
 
 # CI Strategy:
 # - Tests run on Linux, macOS, and Windows (cross-platform GPU library)
-# - Go 1.25+ required (matches go.mod requirement)
+# - Go version: read from go.mod (go-version-file); GOTOOLCHAIN: local
 # - Pure Go implementation via goffi (requires CGO_ENABLED=0 on Unix)
 # - Integration tests with Mesa software renderer on Linux
 #
@@ -38,11 +38,8 @@ jobs:
   # source (v0.6.0). The ephemeral go.work injects the released commit, so the
   # preview builds the exact release tree.
   android-arm64-preview:
-    name: Android arm64 preview - Go ${{ matrix.go-version }}
+    name: Android arm64 preview
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        go-version: ['1.25.12', '1.26.5']
 
     steps:
     - name: Checkout code
@@ -63,7 +60,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: ${{ matrix.go-version }}
+        go-version-file: go.mod
         cache: true
 
     - name: Accept Android SDK licenses
@@ -94,7 +91,6 @@ jobs:
         # on 2026-12-10 alone, every other leg green). One macOS slot per run
         # fixes that; its steps build ./... like this job did.
         os: [ubuntu-latest, windows-latest]
-        go-version: ['1.25']
 
     steps:
     - name: Checkout code
@@ -103,7 +99,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: ${{ matrix.go-version }}
+        go-version-file: go.mod
         cache: true
 
     - name: Download dependencies
@@ -147,7 +143,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Cross-compile ${{ matrix.name }} backend
@@ -178,7 +174,9 @@ jobs:
         # instead of two competing macos-latest requests; see the build job's
         # comment and P3-INFRA-023).
         os: [ubuntu-latest, windows-latest]
-        go-version: ['1.25']
+        # The stable alias follows the newest Go release (the window);
+        # test-minimum below tests the floor from go.mod.
+        go-version: [stable]
 
     steps:
     - name: Checkout code
@@ -272,7 +270,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: stable
         cache: true
 
     - name: Download dependencies
@@ -309,7 +307,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Install Mesa libraries for headless EGL
@@ -405,7 +403,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Install lavapipe and the Khronos validation layer
@@ -470,7 +468,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Download dependencies
@@ -493,7 +491,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     # The golangci-lint version and its sha256 are pinned in the composite
@@ -564,7 +562,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Set up golangci-lint
@@ -593,7 +591,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Check formatting
@@ -621,7 +619,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     # go-mod-outdated is pinned in tools/go.mod (checksums in tools/go.sum,
@@ -680,7 +678,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Download dependencies
@@ -698,6 +696,37 @@ jobs:
         export PATH="$(go env GOROOT)/lib/wasm:$PATH"
         go test -count=1 -v . ./internal/encoder/
 
+  # The floor: the exact `go` line from go.mod (the standard's test-minimum).
+  test-minimum:
+    name: Test - ubuntu-latest - Go minimum
+    runs-on: ubuntu-latest
+    env:
+      WGPU_REQUIRE: "layoutcheck"
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: true
+
+    - name: Download dependencies
+      run: go mod download
+
+    - name: Run tests
+      shell: bash
+      run: go test -count=1 ./...
+
+  # go.mod and the README's one requirements line must agree (shared action).
+  readme-parity:
+    name: README parity
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: ./.github/actions/check-go-version-statement
+
   # The one check the main-protection ruleset requires, by this exact job name:
   # renaming the job silently drops the requirement. Jobs and the matrix can
   # change without touching the ruleset; a new required job goes into `needs`.
@@ -706,7 +735,7 @@ jobs:
   gate:
     name: Test
     if: always()
-    needs: [android-arm64-preview, build, cross-compile, test, test-macos, integration-gles, corpus-vulkan, corpus-dx12, wasm-test, lint, lint-targets, formatting, deps]
+    needs: [android-arm64-preview, build, cross-compile, test, test-macos, test-minimum, readme-parity, integration-gles, corpus-vulkan, corpus-dx12, wasm-test, lint, lint-targets, formatting, deps]
     runs-on: ubuntu-latest
     steps:
     - name: Every required job succeeded

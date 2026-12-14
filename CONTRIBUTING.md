@@ -53,7 +53,7 @@ go test ./...
 golangci-lint run --timeout=5m
 ```
 
-**Requirements:** Go 1.25+, `golangci-lint`, `CGO_ENABLED=0` (pure Go, no C compiler needed).
+**Requirements:** a Go toolchain at or above the minimum in `go.mod` (see the README), `golangci-lint`, `CGO_ENABLED=0` (pure Go, no C compiler needed).
 
 ## Pre-Submit Checklist
 

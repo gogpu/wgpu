@@ -17,7 +17,7 @@
 //	hal/    → Hardware abstraction layer
 //
 // The design follows wgpu-core from the Rust wgpu project, adapted for
-// idiomatic Go 1.25+ with generics and modern concurrency patterns.
+// idiomatic modern Go with generics and concurrency patterns.
 //
 // ID System:
 //
