@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the opt-in `goffi_cgo_dl` Linux cgo bridge, NetBSD amd64/arm64, descriptor validation, Windows `GetLastError`
   as errno (42 argument slots), the fakecgo spill slots, the System V scalar fast path, a variadic AL fix,
   no per-call allocation in the arm64 layout, and `ErrNoCgoRuntime`.
+- **Dependency: go-webgpu/webgpu v0.6.1** (dependency update, PATCH; the `-tags rust` build only — the default build
+  does not import the binding). The Go 1.27-floor release of the binding: `go.mod` `go 1.27.0`, goffi v0.6.9; public
+  API unchanged.
 - **Dependency: go-webgpu/webgpu v0.6.0** (dependency update, PATCH; the `-tags rust` build only — the default build
   does not import the binding). The binding's device-scoped error scopes and device-lost API: `PushErrorScope`
   returns an error, `PopErrorScope() (*GPUError, error)` replaces `PopErrorScopeAsync`, `ErrErrorScopeEmpty` names
