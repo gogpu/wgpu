@@ -104,9 +104,9 @@ const MaxOversizedSize uint64 = 64 << 20 // 64 MB
 // If chunkSize is 0, uses the default (256KB).
 // If alignment is 0, uses the default (8 bytes, Rust wgpu parity).
 // If maxStagingBufferSize is 0, uses the default (64MB, Rust wgpu parity).
-// Alignment must be a power of two.
-// Matches Rust wgpu StagingBelt::allocate() where alignment is per-allocation;
-// we simplify to per-belt since the belt is internal to internal/pendingwrites.
+// Alignment must be a power of two. It is the minimum for every allocation;
+// AllocateAligned asks for more per allocation, as Rust wgpu's
+// StagingBelt::allocate() takes an alignment per call.
 func New(halDevice hal.Device, halQueue hal.Queue, chunkSize, alignment, maxStagingBufferSize uint64) *Belt {
 	if chunkSize == 0 {
 		chunkSize = DefaultChunkSize
@@ -146,10 +146,20 @@ type Allocation struct {
 //
 // Zero allocations in steady state — all chunks are pre-allocated.
 func (b *Belt) Allocate(size uint64, data []byte) (Allocation, error) {
+	return b.AllocateAligned(size, b.alignment, data)
+}
+
+// AllocateAligned is Allocate with the allocation's offset a multiple of
+// alignment (a power of two) as well as of the belt's alignment: a copy from
+// a buffer into a texture needs its source offset aligned to the backend's
+// hal.Alignments.BufferCopyOffset (512 bytes on D3D12), which the belt's
+// smaller default does not give.
+func (b *Belt) AllocateAligned(size, alignment uint64, data []byte) (Allocation, error) {
 	if size == 0 {
 		return Allocation{}, nil
 	}
 
+	alignment = max(alignment, b.alignment)
 	alignedSize := alignUp64(size, b.alignment)
 
 	// Oversized write: create a one-off staging buffer (not recycled).
@@ -160,10 +170,10 @@ func (b *Belt) Allocate(size uint64, data []byte) (Allocation, error) {
 
 	// Try active chunks first (most common path — fits in current chunk).
 	for i := range b.activeChunks {
-		alloc, ok := b.activeChunks[i].tryAllocate(alignedSize)
+		alloc, prev, ok := b.activeChunks[i].tryAllocate(alignedSize, alignment)
 		if ok {
 			if err := b.halQueue.WriteBuffer(alloc.Buffer, alloc.Offset, data); err != nil {
-				b.activeChunks[i].rollback(alignedSize)
+				b.activeChunks[i].rollback(prev)
 				return Allocation{}, fmt.Errorf("staging belt: write to active chunk: %w", err)
 			}
 			return alloc, nil
@@ -174,10 +184,10 @@ func (b *Belt) Allocate(size uint64, data []byte) (Allocation, error) {
 	if len(b.freeChunks) > 0 {
 		chunk := b.freeChunks[len(b.freeChunks)-1]
 		b.freeChunks = b.freeChunks[:len(b.freeChunks)-1]
-		alloc, _ := chunk.tryAllocate(alignedSize)
+		alloc, prev, _ := chunk.tryAllocate(alignedSize, alignment)
 		b.activeChunks = append(b.activeChunks, chunk)
 		if err := b.halQueue.WriteBuffer(alloc.Buffer, alloc.Offset, data); err != nil {
-			b.activeChunks[len(b.activeChunks)-1].rollback(alignedSize)
+			b.activeChunks[len(b.activeChunks)-1].rollback(prev)
 			return Allocation{}, fmt.Errorf("staging belt: write to recycled chunk: %w", err)
 		}
 		return alloc, nil
@@ -188,10 +198,10 @@ func (b *Belt) Allocate(size uint64, data []byte) (Allocation, error) {
 	if err != nil {
 		return Allocation{}, err
 	}
-	alloc, _ := chunk.tryAllocate(alignedSize)
+	alloc, prev, _ := chunk.tryAllocate(alignedSize, alignment)
 	b.activeChunks = append(b.activeChunks, chunk)
 	if err := b.halQueue.WriteBuffer(alloc.Buffer, alloc.Offset, data); err != nil {
-		chunk.rollback(alignedSize)
+		chunk.rollback(prev)
 		return Allocation{}, fmt.Errorf("staging belt: write to new chunk: %w", err)
 	}
 	return alloc, nil
@@ -426,25 +436,25 @@ func (b *Belt) createChunk(size uint64) (chunk, error) {
 	return chunk{buffer: buf, size: size, offset: 0}, nil
 }
 
-// tryAllocate checks if `size` bytes fit in the chunk and reserves the space.
-// Returns the allocation start offset and true if it fits. On success, the
-// caller MUST write data; on WriteBuffer failure, call rollback(alignedSize).
-func (c *chunk) tryAllocate(alignedSize uint64) (Allocation, bool) {
-	start := c.offset
+// tryAllocate checks if `alignedSize` bytes fit in the chunk at the next
+// offset that is a multiple of alignment, and reserves them. It returns the
+// allocation, the chunk's offset before it, and true if it fits. On success,
+// the caller MUST write data; on WriteBuffer failure, call rollback(prev).
+func (c *chunk) tryAllocate(alignedSize, alignment uint64) (Allocation, uint64, bool) {
+	start := alignUp64(c.offset, alignment)
 	end := start + alignedSize
-	if end > c.size {
-		return Allocation{}, false
+	if start < c.offset || end < start || end > c.size {
+		return Allocation{}, 0, false
 	}
+	prev := c.offset
 	c.offset = end
-	return Allocation{Buffer: c.buffer, Offset: start}, true
+	return Allocation{Buffer: c.buffer, Offset: start}, prev, true
 }
 
-// rollback reverts a tryAllocate when the subsequent WriteBuffer fails.
-// This prevents leaving a gap in the chunk (DeepSeek review finding).
-func (c *chunk) rollback(alignedSize uint64) {
-	if c.offset >= alignedSize {
-		c.offset -= alignedSize
-	}
+// rollback reverts a tryAllocate when the subsequent WriteBuffer fails,
+// padding included, so the chunk keeps no gap (DeepSeek review finding).
+func (c *chunk) rollback(prev uint64) {
+	c.offset = prev
 }
 
 // Destroy releases all chunk buffers (active, free, and closed).
