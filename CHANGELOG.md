@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   floor raise plus HLSL and SPIR-V codegen allocation cuts).
 - **Dependency: gputypes v0.9.3** (dependency update, PATCH). The Go 1.27-floor release of the shared type
   definitions; public API unchanged.
+- **Dependency: gpucontext v0.32.2** (dependency update, PATCH). The Go 1.27-floor release of the shared
+  interfaces; public API unchanged.
 - **Dependency: go-webgpu/goffi v0.6.9** (dependency update, PATCH). The Go 1.27-floor release of the FFI layer:
   the opt-in `goffi_cgo_dl` Linux cgo bridge, NetBSD amd64/arm64, descriptor validation, Windows `GetLastError`
   as errno (42 argument slots), the fakecgo spill slots, the System V scalar fast path, a variadic AL fix,
