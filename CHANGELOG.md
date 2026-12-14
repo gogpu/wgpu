@@ -5,7 +5,81 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.35.8] - 2026-12-14
+
+### Fixed
+
+- **Metal: completion blocks forget their block pointer when they fire** (#475, by @cssbruno). The three
+  `addCompletedHandler:` callbacks (staging release, frame completion, GPU completion tracking) dropped their other
+  registry entries but never their own `blockPtrToID` entry, so every Submit, `WriteBuffer` and `WriteTexture` left
+  one entry behind: a loop rendering and submitting frames for 5 minutes on GitHub's macOS runners grew the live heap
+  from 1.3 to 6.4 MB (about 120,000 objects kept) on Intel and from 1.4 to 4.5 MB on Apple Silicon; now the heap
+  stays flat.
+- **Metal: report `MaxNonSamplerBindings` in the adapter limits** (#476, by @cssbruno). The adapter's limits literal
+  left the field at 0, so `RequestDevice` refused `gputypes.DefaultLimits()` on every Mac ("limit MaxNonSamplerBindings
+  = 1000000 is better than the adapter's 0"); it is now `math.MaxUint32`, as Rust wgpu-hal reports it.
+- **Metal: require the sizes buffer only for a stage that has a sizes slot** (#477, by @cssbruno). A vertex entry
+  point sharing a module with a fragment-only runtime-sized array failed pipeline creation with "shader requires a
+  buffer sizes argument but no runtime-sized array binding was found", although its MSL takes no sizes argument; the
+  check is `stageLayout.SizesSlot >= 0` again, as it was before v0.34.7.
+- **Logging goes through `hal.Logger` instead of `slog.Default()`** (#478, by @cssbruno). 94 package-level `slog`
+  calls bypassed `SetLogger`: an application could neither silence nor redirect them, and messages at Info and above
+  printed to stderr by default. All of them now use the wgpu logger. Applications that relied on those messages
+  without calling `SetLogger` need `wgpu.SetLogger(slog.Default())`, as the documentation already says.
+- **Vulkan: per-dimension compute dispatch limit, and tests fixed for real drivers** (#487, by @cssbruno).
+  `maxComputeWorkgroupsPerDimension` took Vulkan's X count alone; NVIDIA and Intel ANV report 2147483647 in X but
+  65535 in Y and Z, so a dispatch like (1, 100000, 1) passed validation and tripped VUID-vkCmdDispatch-groupCountY-00387.
+  It is now the minimum of the three, as in Rust wgpu-hal. The foreign-display test creates its instance on the
+  software backend (it segfaulted where libEGL loads), and the `internal/hal` tests restore the backend registry they
+  register mocks in, so `go test ./...` passes on machines with real drivers and with `-count=2` (takes over #486
+  and #490).
+- **GLES on NVIDIA's EGL, and pixel unpack buffer offsets out of pointer slots** (#488, by @cssbruno). EGL was asked
+  for a 3.3 core context, which NVIDIA returns exactly (Mesa returns its newest, 4.6), so shaders compiled as GLSL
+  3.30 with no compute or storage buffers and 148 GLES tests failed on NVIDIA's EGL; the backend now asks for the
+  newest desktop core context. Timestamp query sets are created on Linux (the stub returned
+  `ErrTimestampsNotSupported`), the ES MSAA test clears to a value without a rounding tie, and `CopyBufferToTexture`
+  passes the `PIXEL_UNPACK_BUFFER` offset as a `uintptr` through new `TexSubImage*FromBuffer` wrappers instead of keeping
+  `unsafe.Pointer(uintptr(offset))` alive across the goffi call; `go vet` is clean on Linux and Windows (takes over
+  #489).
+- **Vulkan: `MultiDrawIndirectCount` segfault and the missing `drawIndirectCount` feature** (#493, by @cssbruno).
+  `vkCmdDrawIndirectCount` and `vkCmdDrawIndexedIndirectCount` are loaded with the other device commands and called
+  through the FFI (the hand-written function-pointer cast is gone), `FeatureMultiDrawIndirectCount` is offered only
+  when the device reports `drawIndirectCount` and is enabled on `Open`, and `TestDrawIndirectCount` draws through a
+  count buffer on every backend and adapter that offers the feature; with `WGPU_REQUIRE` naming `vulkan` or `vvl`
+  the test fails unless a Vulkan device ran the draws, and the lavapipe job runs it.
+- **Vulkan: per-stage subgroup shader modules, and spec decode bounds in the compressed-texture test** (#495, by
+  @cssbruno). A module declaring a subgroup capability with an entry point in a stage outside the device's
+  `subgroupSupportedStages` (lavapipe excludes vertex) is compiled per stage, as Rust wgpu-hal does for every module;
+  the compressed-texture test allows the D3D11.3 3% endpoint term for interpolated BC1–BC5 entries and one float
+  rounding of the 8-bit code for BC7, ETC2 and EAC (one 16-bit code for EAC).
+- **Vulkan: report the driver name and version in `AdapterInfo`** (#497, by @cssbruno). The adapter reads
+  `VkPhysicalDeviceDriverProperties` and reports the driver name and version as `Driver`/`DriverInfo` (for example
+  `NVIDIA`, `620.73.04`) instead of `"Vulkan"` and the API version, as Rust wgpu-hal does; a device that cannot
+  report them keeps the old values. This changes what `Driver` holds on Vulkan: code that matched `Driver == "Vulkan"`
+  to recognize the backend should look at `Backend`.
+
+### Performance
+
+- **Vulkan: the generated FFI wrappers stop allocating per call** (#482, by @cssbruno). Every generated wrapper moved
+  its pointer arguments to the heap (3–6 allocations per `vkCmd*` call); `ffiCall` now hides the argument block and
+  result from escape analysis, and the generator marks pointer parameters with cgo's `_Cgo_always_false` escape
+  pattern so what a pointer argument points to still escapes as before. `commands_gen.go` is regenerated first (it
+  had drifted from `cmd/vk-gen`). Arguments moved to heap in `commands_gen.go`: 2,635 → 3; `CmdDraw` 187 ns,
+  3 allocs → 150 ns, 0 allocs; `CmdBindDescriptorSets` 290 ns, 6 allocs → 237 ns, 0 allocs; a 10,000-draw frame
+  110,221 → 20,128 allocations, 6.98 → 5.83 ms CPU (Fedora 44 x86_64, i7-12700, RTX 3070 Ti, NVIDIA 620.73.04,
+  Go 1.27.0, goffi v0.6.8).
+- **Two per-draw allocations removed: texture labels and binders' dynamic offsets** (#480, by @cssbruno).
+  `withTextureLabel` returns early when there is no error (the `errors.As` call sent its target to the heap on every
+  texture usage merge), `Binder.SetGroup` reuses its dynamic-offsets backing array, and GLES clones the slice it
+  keeps until playback — the HAL contract now says a backend that keeps offsets past `SetBindGroup` must copy them.
+  `BenchmarkDrawTexturedQuadsSharedFrameEncoder` (noop HAL, Linux, i7-12700, Go 1.27.0), allocs/op: 217 → 178 at
+  20 draws/frame, 659 → 460 at 100 (about two per draw; wall time within noise).
+- **Queue: stop allocating per `Submit` and `WriteTexture`** (#504, by @cssbruno; items 1–3 of #502). The barrier
+  trackers' resolver maps are built only after the no-transitions early return; `HalBufferList` returns a slice of
+  a `[1]hal.CommandBuffer` held by the command buffer and the queue reuses its submit list under its lock, cleared
+  on both the success and error paths; `WriteTexture` converts its descriptors into scratch kept on the queue.
+  `QueueSubmit` 461 → 364 ns, 232 → 72 B/op, 6 → 2 allocs/op; `WriteTextureAllocs` 119 → 92 ns, 80 → 0 B/op, 3 → 0
+  (noop HAL, Linux, i7-12700, Go 1.27.0).
 
 ### Changed
 
