@@ -676,6 +676,10 @@ type librarySpec struct {
 	stage      ir.ShaderStage
 	entryPoint string
 	constants  map[string]float64
+	// pointSize is set for the vertex stage of a pipeline that draws
+	// points: Metal leaves a point's size undefined unless the vertex
+	// function writes [[point_size]], which WGSL cannot, so naga writes 1.
+	pointSize bool
 }
 
 // compileLibrary writes MSL for one pipeline stage, the entry point of spec,
@@ -726,6 +730,7 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	// naga writes for this version and refuses features of newer ones;
 	// newLibraryWithSource compiles at the same version.
 	options.LangVersion = d.adapter.compileOptions.mslVersion
+	options.AllowAndForcePointSize = spec.pointSize
 
 	mslSource, info, err := msl.Compile(stage.IR, options)
 	if err != nil {
@@ -836,7 +841,8 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		return nil, fmt.Errorf("metal: invalid vertex shader module")
 	}
 	vertexLib, err := d.compileLibrary(vertexModule, pipeLayout,
-		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants})
+		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants,
+			pointSize: desc.Primitive.Topology == gputypes.PrimitiveTopologyPointList})
 	if err != nil {
 		return nil, err
 	}
