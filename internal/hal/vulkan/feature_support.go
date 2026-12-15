@@ -39,6 +39,11 @@ const (
 	extRobustness2      = "VK_EXT_robustness2"
 	extDriverProperties = "VK_KHR_driver_properties"
 
+	// extDepthClipEnable separates depth clipping from depth clamping
+	// (depthClipEnable), so a pipeline can clamp the depth it writes to the
+	// viewport's range and still clip (depthClipControl).
+	extDepthClipEnable = "VK_EXT_depth_clip_enable"
+
 	// extZeroInitWorkgroupMemory lets a shader zero workgroup memory with a
 	// null initializer (naga's Native mode). Vulkan 1.3 promoted it.
 	extZeroInitWorkgroupMemory = "VK_KHR_zero_initialize_workgroup_memory"
@@ -112,6 +117,7 @@ type extendedFeatureSupport struct {
 	sizeControl *vk.PhysicalDeviceSubgroupSizeControlFeatures
 	integerDot  *vk.PhysicalDeviceShaderIntegerDotProductFeatures
 	demote      *vk.PhysicalDeviceShaderDemoteToHelperInvocationFeatures
+	depthClip   *vk.PhysicalDeviceDepthClipEnableFeaturesEXT
 	// drawIndirectCount is VkPhysicalDeviceVulkan12Features::drawIndirectCount,
 	// read on Vulkan 1.2 and later. The vkCmdDraw*IndirectCount commands are
 	// core in 1.2 but may only be called when this optional feature is
@@ -200,6 +206,17 @@ func (s *extendedFeatureSupport) allowVaryingSubgroupSize(requested gputypes.Fea
 // PrivateCapabilities::zero_initialize_workgroup_memory).
 func (s *extendedFeatureSupport) zeroInitializeWorkgroupMemory() bool {
 	return s.zeroInitWG != nil && s.zeroInitWG.ShaderZeroInitializeWorkgroupMemory != 0
+}
+
+// depthClipControl reports whether pipelines can clamp depth to the
+// viewport's range while still clipping it: the core depthClamp feature and
+// VK_EXT_depth_clip_enable's depthClipEnable. WebGPU writes depth only
+// inside the viewport's [minDepth, maxDepth] (the CTS's depth_clamp_and_clip:
+// "Depth written to the depth attachment should always be in the range of
+// the viewport depth"), which a depth bias can leave. Without both, depth
+// clamping also turns clipping off, so it stays tied to unclippedDepth.
+func (s *extendedFeatureSupport) depthClipControl() bool {
+	return s.core.DepthClamp != 0 && s.depthClip != nil && s.depthClip.DepthClipEnable != 0
 }
 
 // shaderIntegerDotProduct reports shaderIntegerDotProduct, behind the SPIR-V
@@ -450,6 +467,13 @@ func (i *Instance) queryExtendedFeatures(device vk.PhysicalDevice, props *vk.Phy
 		next = &robustness2.PNext
 		s.robustness2 = &robustness2
 	}
+	var depthClip vk.PhysicalDeviceDepthClipEnableFeaturesEXT
+	if s.extensions[extDepthClipEnable] {
+		depthClip.SType = vk.StructureTypePhysicalDeviceDepthClipEnableFeaturesExt
+		*next = (*uintptr)(unsafe.Pointer(&depthClip))
+		next = &depthClip.PNext
+		s.depthClip = &depthClip
+	}
 	var zeroInitWG vk.PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures
 	if s.apiVersion >= vkMakeVersion(1, 3, 0) || s.extensions[extZeroInitWorkgroupMemory] {
 		zeroInitWG.SType = vk.StructureTypePhysicalDeviceZeroInitializeWorkgroupMemoryFeatures
@@ -629,6 +653,7 @@ type deviceFeatureChain struct {
 	sizeControl vk.PhysicalDeviceSubgroupSizeControlFeatures
 	integerDot  vk.PhysicalDeviceShaderIntegerDotProductFeatures
 	demote      vk.PhysicalDeviceShaderDemoteToHelperInvocationFeatures
+	depthClip   vk.PhysicalDeviceDepthClipEnableFeaturesEXT
 	// Ray query (deviceFeatureChain.enableRayQuery).
 	accelerationStructure vk.PhysicalDeviceAccelerationStructureFeaturesKHR
 	rayQuery              vk.PhysicalDeviceRayQueryFeaturesKHR
@@ -781,6 +806,12 @@ func (s *extendedFeatureSupport) enable(c *deviceFeatureChain, requested gputype
 		}
 		c.demote.ShaderDemoteToHelperInvocation = vk.Bool32(vk.True)
 		link(vk.StructureTypePhysicalDeviceShaderDemoteToHelperInvocationFeatures, &c.demote.SType, &c.demote.PNext, unsafe.Pointer(&c.demote))
+	}
+	// Depth clamp separate from depth clip, wherever supported (Device.depthClipControl).
+	if s.depthClipControl() {
+		extensions = append(extensions, extDepthClipEnable+"\x00")
+		c.depthClip.DepthClipEnable = vk.Bool32(vk.True)
+		link(vk.StructureTypePhysicalDeviceDepthClipEnableFeaturesExt, &c.depthClip.SType, &c.depthClip.PNext, unsafe.Pointer(&c.depthClip))
 	}
 	return pNext, extensions
 }

@@ -72,9 +72,11 @@ func TestInterfaceValueLanes(t *testing.T) {
 	}{
 		{"vec4<u32>", u, []uint32{0xDEADBEEF, 0xFFFFFFFF, 0x7F800001, 16777217}, kindUint,
 			[]uint32{0xDEADBEEF, 0xFFFFFFFF, 0x7F800001, 16777217}},
-		// Lanes past the type's components are ignored, missing ones are zero.
+		// Lanes past the type's components are ignored, missing ones take
+		// the components of (0, 0, 0, 1).
 		{"vec4<u32> extra lane", u, []uint32{1, 2, 3, 4, 5}, kindUint, []uint32{1, 2, 3, 4}},
-		{"vec4<u32> short", u, []uint32{0xFFC00001, 7}, kindUint, []uint32{0xFFC00001, 7, 0, 0}},
+		{"vec4<u32> short", u, []uint32{0xFFC00001, 7}, kindUint, []uint32{0xFFC00001, 7, 0, 1}},
+		{"vec3<f32> short", c, []uint32{math.Float32bits(0.25)}, kindFloat, []uint32{math.Float32bits(0.25), 0, 0}},
 		{"i32", s, []uint32{0x80000000}, kindSint, []uint32{0x80000000}},
 		{"vec2<f32>", b, []uint32{math.Float32bits(1.5), math.Float32bits(-2)}, kindFloat,
 			[]uint32{math.Float32bits(1.5), math.Float32bits(-2)}},

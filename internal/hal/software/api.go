@@ -114,6 +114,7 @@ func (i *Instance) EnumerateAdapters(_ hal.Surface) []hal.ExposedAdapter {
 						gputypes.DownlevelFlagsNonPowerOfTwoMipmappedTextures |
 						gputypes.DownlevelFlagsCubeArrayTextures |
 						gputypes.DownlevelFlagsIndependentBlend |
+						gputypes.DownlevelFlagsDepthBiasClamp |
 						gputypes.DownlevelFlagsVertexStorage |
 						gputypes.DownlevelFlagsFragmentStorage |
 						gputypes.DownlevelFlagsDepthTextureAndBufferCopies |

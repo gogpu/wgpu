@@ -520,6 +520,32 @@ func storeOpToMTL(op gputypes.StoreOp) MTLStoreAction {
 	}
 }
 
+// fixedSampleMask returns the sample mask the fragment shader has to apply
+// for a pipeline with multisample state ms, or nil when the mask leaves
+// every sample on. Metal has no pipeline sample mask, so naga writes it into
+// the fragment entry point (msl.Options.FixedSampleMask), as Dawn does. A
+// mask of 0 is the unset default, all samples, as the Vulkan and GL backends
+// read it.
+func fixedSampleMask(ms gputypes.MultisampleState) *uint32 {
+	if ms.Count <= 1 {
+		return nil
+	}
+	all := uint32(1)<<ms.Count - 1
+	mask := uint32(ms.Mask) & all
+	if uint32(ms.Mask) == 0 || mask == all {
+		return nil
+	}
+	return &mask
+}
+
+// depthClipModeToMTL maps WebGPU's unclippedDepth to Metal's depth clip mode.
+func depthClipModeToMTL(unclippedDepth bool) MTLDepthClipMode {
+	if unclippedDepth {
+		return MTLDepthClipModeClamp
+	}
+	return MTLDepthClipModeClip
+}
+
 // cullModeToMTL converts WebGPU cull mode to Metal cull mode.
 func cullModeToMTL(mode gputypes.CullMode) MTLCullMode {
 	switch mode {

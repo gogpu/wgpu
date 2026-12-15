@@ -228,6 +228,9 @@ const (
 	// CreateBufferErrorMissingDownlevelFlags indicates the usage needs
 	// downlevel capabilities the adapter lacks (MissingFlags).
 	CreateBufferErrorMissingDownlevelFlags
+	// CreateBufferErrorUnalignedSize indicates a buffer mapped at creation
+	// whose size is not a multiple of 4 (Rust CreateBufferError::UnalignedSize).
+	CreateBufferErrorUnalignedSize
 )
 
 // CreateBufferError represents an error during buffer creation.
@@ -265,6 +268,8 @@ func (e *CreateBufferError) Error() string {
 		return fmt.Sprintf("buffer %q: HAL error: %v", label, e.HALError)
 	case CreateBufferErrorMissingDownlevelFlags:
 		return fmt.Sprintf("buffer %q: usage needs downlevel flags the adapter lacks: %s", label, e.MissingFlags)
+	case CreateBufferErrorUnalignedSize:
+		return fmt.Sprintf("buffer %q: size %d of a buffer mapped at creation must be a multiple of 4", label, e.RequestedSize)
 	default:
 		return fmt.Sprintf("buffer %q: unknown error", label)
 	}
@@ -376,6 +381,20 @@ const (
 	// whose width or height is not a multiple of the format's block (Rust
 	// TextureDimensionError::NotMultipleOfBlockWidth/Height).
 	CreateTextureErrorNotMultipleOfBlockSize
+	// CreateTextureErrorInvalid1DSize indicates a 1D texture whose height or
+	// depthOrArrayLayers is not 1.
+	CreateTextureErrorInvalid1DSize
+	// CreateTextureErrorInvalidDepthDimension indicates a depth or stencil
+	// format on a texture that is not 2D (Rust
+	// CreateTextureError::InvalidDepthDimension).
+	CreateTextureErrorInvalidDepthDimension
+	// CreateTextureErrorInvalidDimensionUsage indicates RENDER_ATTACHMENT on a
+	// 1D texture (Rust CreateTextureError::InvalidDimensionUsages).
+	CreateTextureErrorInvalidDimensionUsage
+	// CreateTextureErrorMultisampleUsage indicates a multisampled texture
+	// without RENDER_ATTACHMENT (Rust
+	// CreateTextureError::InvalidMultisampledUsage).
+	CreateTextureErrorMultisampleUsage
 )
 
 // CreateTextureError represents an error during texture creation.
@@ -459,6 +478,16 @@ func (e *CreateTextureError) viewFormatText(label string) string {
 	case CreateTextureErrorInvalidCompressedDimension:
 		return fmt.Sprintf("texture %q: compressed format %v needs a 2D texture, not %v",
 			label, e.Format, e.Dimension)
+	case CreateTextureErrorInvalid1DSize:
+		return fmt.Sprintf("texture %q: a 1D texture must have height 1 and depthOrArrayLayers 1 (got %dx%dx%d)",
+			label, e.RequestedWidth, e.RequestedHeight, e.RequestedDepth)
+	case CreateTextureErrorInvalidDepthDimension:
+		return fmt.Sprintf("texture %q: depth/stencil format %v needs a 2D texture, not %v",
+			label, e.Format, e.Dimension)
+	case CreateTextureErrorInvalidDimensionUsage:
+		return fmt.Sprintf("texture %q: a 1D texture cannot be a render attachment", label)
+	case CreateTextureErrorMultisampleUsage:
+		return fmt.Sprintf("texture %q: multisampled texture must have RENDER_ATTACHMENT usage", label)
 	case CreateTextureErrorNotMultipleOfBlockSize:
 		bw, bh := e.Format.BlockDimensions()
 		return fmt.Sprintf("texture %q: size %dx%d is not a multiple of the %dx%d block of %v",
@@ -490,6 +519,42 @@ const (
 	// neither the texture format nor one of its view formats (Rust
 	// CreateTextureViewError::FormatReinterpretation).
 	CreateTextureViewErrorFormatReinterpretation CreateTextureViewErrorKind = iota
+
+	// CreateTextureViewErrorInvalidMipLevelRange indicates mip levels Base to
+	// Base+Count that the texture's Available levels do not hold (Rust
+	// TooManyMipLevels).
+	CreateTextureViewErrorInvalidMipLevelRange
+
+	// CreateTextureViewErrorInvalidArrayLayerRange indicates array layers Base
+	// to Base+Count that the texture's Available layers do not hold (Rust
+	// TooManyArrayLayers).
+	CreateTextureViewErrorInvalidArrayLayerRange
+
+	// CreateTextureViewErrorInvalidDimension indicates a view dimension the
+	// texture's dimension cannot have: 1D views of 1D textures, 2D, 2D-array,
+	// cube and cube-array views of 2D textures, 3D views of 3D textures (Rust
+	// InvalidTextureViewDimension).
+	CreateTextureViewErrorInvalidDimension
+
+	// CreateTextureViewErrorInvalidLayerCount indicates an array layer count
+	// the view dimension cannot have: 1 for 1D, 2D and 3D, 6 for cube, a
+	// multiple of 6 for cube-array (Rust InvalidArrayLayerCount,
+	// InvalidCubemapTextureDepth, InvalidCubemapArrayTextureDepth).
+	CreateTextureViewErrorInvalidLayerCount
+
+	// CreateTextureViewErrorInvalidCubeSize indicates a cube or cube-array
+	// view of a texture whose width and height differ (Rust
+	// InvalidCubeTextureViewSize).
+	CreateTextureViewErrorInvalidCubeSize
+
+	// CreateTextureViewErrorInvalidAspect indicates an aspect the texture's
+	// format does not have (Rust InvalidAspect).
+	CreateTextureViewErrorInvalidAspect
+
+	// CreateTextureViewErrorInvalidMultisampledDimension indicates a view of
+	// a multisampled texture that is not 2D (Rust
+	// InvalidMultisampledTextureViewDimension).
+	CreateTextureViewErrorInvalidMultisampledDimension
 )
 
 // CreateTextureViewError represents an error during texture view creation.
@@ -498,6 +563,18 @@ type CreateTextureViewError struct {
 	// TextureFormat is the texture's format and ViewFormat the requested one.
 	TextureFormat gputypes.TextureFormat
 	ViewFormat    gputypes.TextureFormat
+	// Base and Count are the requested mip level or array layer range, and
+	// Available what the texture has; Count alone is the layer count of
+	// CreateTextureViewErrorInvalidLayerCount.
+	Base, Count, Available uint32
+	// ViewDimension is the view's dimension and TextureDimension the
+	// texture's.
+	ViewDimension    gputypes.TextureViewDimension
+	TextureDimension gputypes.TextureDimension
+	// Width and Height are the texture's size (CreateTextureViewErrorInvalidCubeSize).
+	Width, Height uint32
+	// Aspect is the requested aspect (CreateTextureViewErrorInvalidAspect).
+	Aspect gputypes.TextureAspect
 }
 
 // Error implements the error interface.
@@ -506,8 +583,36 @@ func (e *CreateTextureViewError) Error() string {
 	case CreateTextureViewErrorFormatReinterpretation:
 		return fmt.Sprintf("texture view: format %v is not the texture format %v and was not listed in the texture's view formats",
 			e.ViewFormat, e.TextureFormat)
+	case CreateTextureViewErrorInvalidMipLevelRange:
+		return fmt.Sprintf("texture view: mip levels %d..%d are outside the texture's %d",
+			e.Base, uint64(e.Base)+uint64(e.Count), e.Available)
+	case CreateTextureViewErrorInvalidArrayLayerRange:
+		return fmt.Sprintf("texture view: array layers %d..%d are outside the texture's %d",
+			e.Base, uint64(e.Base)+uint64(e.Count), e.Available)
+	case CreateTextureViewErrorInvalidDimension:
+		return fmt.Sprintf("texture view: a %v view cannot view a %v texture", e.ViewDimension, e.TextureDimension)
+	case CreateTextureViewErrorInvalidLayerCount:
+		return e.layerCountText()
+	case CreateTextureViewErrorInvalidCubeSize:
+		return fmt.Sprintf("texture view: a %v view needs a square texture, not %dx%d", e.ViewDimension, e.Width, e.Height)
+	case CreateTextureViewErrorInvalidAspect:
+		return fmt.Sprintf("texture view: format %v has no %v aspect", e.TextureFormat, e.Aspect)
+	case CreateTextureViewErrorInvalidMultisampledDimension:
+		return fmt.Sprintf("texture view: a multisampled texture has 2D views only, not %v", e.ViewDimension)
 	default:
 		return "texture view: unknown error"
+	}
+}
+
+// layerCountText describes CreateTextureViewErrorInvalidLayerCount.
+func (e *CreateTextureViewError) layerCountText() string {
+	switch e.ViewDimension {
+	case gputypes.TextureViewDimensionCube:
+		return fmt.Sprintf("texture view: a cube view covers 6 array layers, not %d", e.Count)
+	case gputypes.TextureViewDimensionCubeArray:
+		return fmt.Sprintf("texture view: a cube array view covers a multiple of 6 array layers, not %d", e.Count)
+	default:
+		return fmt.Sprintf("texture view: a %v view covers one array layer, not %d", e.ViewDimension, e.Count)
 	}
 }
 

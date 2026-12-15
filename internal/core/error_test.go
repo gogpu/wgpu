@@ -5,6 +5,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"github.com/gogpu/gputypes"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,11 @@ func TestCreateBufferError_AllKinds(t *testing.T) {
 			name:    "ZeroSize",
 			err:     &CreateBufferError{Kind: CreateBufferErrorZeroSize, Label: "buf1"},
 			wantSub: "size must be greater than 0",
+		},
+		{
+			name:    "UnalignedSize",
+			err:     &CreateBufferError{Kind: CreateBufferErrorUnalignedSize, Label: "buf6", RequestedSize: 6},
+			wantSub: "must be a multiple of 4",
 		},
 		{
 			name:    "MaxBufferSize",
@@ -292,6 +298,27 @@ func TestCreateTextureError_AllKinds(t *testing.T) {
 			wantSub: "array layers",
 		},
 		{
+			name:    "Invalid1DSize",
+			err:     &CreateTextureError{Kind: CreateTextureErrorInvalid1DSize, Label: "tex1d", RequestedWidth: 4, RequestedHeight: 2, RequestedDepth: 1},
+			wantSub: "height 1 and depthOrArrayLayers 1 (got 4x2x1)",
+		},
+		{
+			name: "InvalidDepthDimension",
+			err: &CreateTextureError{Kind: CreateTextureErrorInvalidDepthDimension, Label: "texd",
+				Format: gputypes.TextureFormatDepth32Float, Dimension: gputypes.TextureDimension3D},
+			wantSub: "needs a 2D texture",
+		},
+		{
+			name:    "InvalidDimensionUsage",
+			err:     &CreateTextureError{Kind: CreateTextureErrorInvalidDimensionUsage, Label: "tex1dr"},
+			wantSub: "1D texture cannot be a render attachment",
+		},
+		{
+			name:    "MultisampleUsage",
+			err:     &CreateTextureError{Kind: CreateTextureErrorMultisampleUsage, Label: "texms"},
+			wantSub: "must have RENDER_ATTACHMENT usage",
+		},
+		{
 			name:    "InvalidMipLevelCount",
 			err:     &CreateTextureError{Kind: CreateTextureErrorInvalidMipLevelCount, Label: "tex4", RequestedMips: 20, MaxMips: 9},
 			wantSub: "mip level count",
@@ -384,6 +411,36 @@ func TestCreateTextureViewError(t *testing.T) {
 	}
 	if got := (&CreateTextureViewError{Kind: CreateTextureViewErrorKind(99)}).Error(); !strings.Contains(got, "unknown error") {
 		t.Fatalf("unknown Error() = %q", got)
+	}
+	shapes := []struct {
+		err  *CreateTextureViewError
+		want string
+	}{
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidMipLevelRange, Base: 5, Count: 1, Available: 1},
+			"mip levels 5..6 are outside the texture's 1"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidArrayLayerRange, Base: ^uint32(0), Count: 2, Available: 6},
+			"array layers 4294967295..4294967297 are outside the texture's 6"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidDimension,
+			ViewDimension: gputypes.TextureViewDimension2D, TextureDimension: gputypes.TextureDimension3D},
+			"view cannot view a"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidLayerCount, ViewDimension: gputypes.TextureViewDimension2D, Count: 2},
+			"covers one array layer, not 2"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidLayerCount, ViewDimension: gputypes.TextureViewDimensionCube, Count: 2},
+			"cube view covers 6 array layers, not 2"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidLayerCount, ViewDimension: gputypes.TextureViewDimensionCubeArray, Count: 3},
+			"multiple of 6 array layers, not 3"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidCubeSize, ViewDimension: gputypes.TextureViewDimensionCube, Width: 8, Height: 4},
+			"needs a square texture, not 8x4"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidAspect,
+			TextureFormat: gputypes.TextureFormatRGBA8Unorm, Aspect: gputypes.TextureAspectStencilOnly},
+			"aspect"},
+		{&CreateTextureViewError{Kind: CreateTextureViewErrorInvalidMultisampledDimension, ViewDimension: gputypes.TextureViewDimension2DArray},
+			"has 2D views only"},
+	}
+	for _, s := range shapes {
+		if got := s.err.Error(); !strings.Contains(got, s.want) {
+			t.Errorf("kind %d: Error() = %q, want substring %q", s.err.Kind, got, s.want)
+		}
 	}
 }
 
