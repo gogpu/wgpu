@@ -334,7 +334,7 @@ if ready, _ := pending.Status(); ready {
 ## Timestamp Queries for Profiling
 
 You can measure GPU execution time of compute and render passes with timestamp queries. They need
-`FeatureTimestampQuery`, which Vulkan, DX12 and Windows GLES offer when the device supports it (see
+`FeatureTimestampQuery`, which Vulkan, DX12 and GLES offer when the device supports it (see
 [Backend Differences](COMPUTE-BACKENDS.md)). Request it when you create the device:
 
 ```go

@@ -290,39 +290,27 @@ func (f *drawFixture) finish(tb testing.TB) {
 	}
 }
 
-// goffiAllocsPerCall is how many heap allocations goffi v0.6.8 itself makes
-// per call with slots argument words, on this platform. The wrappers add none
-// (ffi_call.go); what goffi allocates below them depends on the platform:
+// goffiAllocsPerCall is how many heap allocations goffi v0.6.9 itself makes
+// per call with slots argument words, on this platform: none on every
+// platform goffi supports. The wrappers add none either (ffi_call.go). The
+// two per-platform allocations of goffi v0.6.8 are gone in this release —
+// Windows amd64 from five argument words up (go-webgpu/goffi#126) and the
+// arm64 argument layout (go-webgpu/goffi#125).
 //
-//   - amd64 outside Windows: none. goffi keeps the argument words in a fixed
-//     array.
-//   - windows/amd64: one from five argument words up, where the words for
-//     syscall.SyscallN go to the heap. Fixed in goffi main by
-//     go-webgpu/goffi#126, not yet in a release.
-//   - arm64, any OS: one per call, the argument layout (go-webgpu/goffi#124,
-//     fix open in go-webgpu/goffi#125).
-//
-// ok is false on a platform goffi does not support. Drop the per-platform
-// cases once the pinned goffi release carries both fixes.
+// ok is false on a platform goffi does not support.
 func goffiAllocsPerCall(slots int) (allocs float64, ok bool) {
-	switch {
-	case runtime.GOARCH == "amd64" && runtime.GOOS == "windows":
-		if slots >= 5 {
-			return 1, true
-		}
+	switch runtime.GOARCH {
+	case "amd64", "arm64":
 		return 0, true
-	case runtime.GOARCH == "amd64":
-		return 0, true
-	case runtime.GOARCH == "arm64":
-		return 1, true
 	}
 	return 0, false
 }
 
 // TestGeneratedWrappersDoNotAllocate records real hot-path commands on a real
-// device and checks that the generated wrappers make no Go heap allocation
-// per call of their own (see ffi_call.go): the count is goffi's alone, which
-// is zero on amd64 outside Windows (goffiAllocsPerCall).
+// device and checks that the generated wrappers and the goffi call path below
+// them make no Go heap allocation per call (see ffi_call.go and
+// goffiAllocsPerCall, which is zero on every supported platform since goffi
+// v0.6.9).
 func TestGeneratedWrappersDoNotAllocate(t *testing.T) {
 	if _, ok := goffiAllocsPerCall(0); !ok {
 		t.Skipf("goffi has no call path on %s/%s", runtime.GOOS, runtime.GOARCH)

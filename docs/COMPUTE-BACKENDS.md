@@ -8,7 +8,7 @@ This document describes compute shader support across wgpu's HAL backends.
 |---------|:------:|:----:|:-----:|:----:|:--------:|:-------:|:----:|
 | Compute shaders | Yes | Yes | Yes | Partial | Yes (interpreted) | Yes | No |
 | Storage buffers | Yes | Yes | Yes | Yes | Yes (interpreted) | Yes | No |
-| Timestamp queries | Yes¹ | Yes | No² | Windows only | No | No | No |
+| Timestamp queries | Yes¹ | Yes | No² | Yes | No | No | No |
 | Indirect dispatch | Yes | Yes | Yes | Yes | No | Yes | No |
 | Buffer mapping (GPU->CPU) | Yes | Yes | Yes | Yes | Yes | Yes | No |
 | Max workgroup size X | 1024+ | 1024 | 1024 | 1024 | 1024 | Browser | N/A |
@@ -75,7 +75,7 @@ Vulkan provides the most complete compute shader implementation:
 **Status:** Partial compute support. Requires OpenGL ES 3.1+.
 
 - **Shader compilation:** WGSL -> GLSL (via `gogpu/naga`).
-- **Timestamp queries:** implemented on Windows (GL timer queries, GL 3.3+ or `GL_ARB_timer_query`). On Linux `CreateQuerySet` returns `ErrTimestampsNotSupported`; `GL_EXT_disjoint_timer_query` support is planned.
+- **Timestamp queries:** implemented on Windows and Linux (GL timer queries; the adapter offers `FeatureTimestampQuery` when the context has timer queries: `GL_ARB_timer_query` or desktop GL 3.3+).
 - **Compute support flag:** Check `DownlevelFlagsComputeShaders` in adapter capabilities.
 - **GLES 3.0:** No compute shader support (only GLES 3.1+).
 - **GLES 3.1+:** Compute shaders supported via `glDispatchCompute`.

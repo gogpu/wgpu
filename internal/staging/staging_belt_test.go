@@ -3,6 +3,7 @@
 package staging
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/gogpu/wgpu/internal/hal"
@@ -581,5 +582,81 @@ func TestStagingBelt_SmallMaxStagingBufferSize(t *testing.T) {
 		if ca.Size != wantSizes[i] {
 			t.Errorf("chunk %d: size=%d, want %d", i, ca.Size, wantSizes[i])
 		}
+	}
+}
+
+func TestStagingBelt_AllocateAlignedPadsTheOffset(t *testing.T) {
+	belt := createTestBelt(t, 4096)
+	defer belt.Destroy()
+
+	steps := []struct {
+		size, alignment, want uint64
+	}{
+		{8, 0, 0},       // the belt's own alignment
+		{256, 512, 512}, // padded up to the next multiple of 512
+		{8, 0, 768},     // packing goes on right after it
+		{16, 512, 1024},
+		{8, 4, 1040}, // a smaller alignment still gets the belt's 8
+	}
+	var buf hal.Buffer
+	for i, s := range steps {
+		alloc, err := belt.AllocateAligned(s.size, s.alignment, make([]byte, s.size))
+		if err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if alloc.Offset != s.want {
+			t.Errorf("step %d: offset %d, want %d", i, alloc.Offset, s.want)
+		}
+		if i > 0 && alloc.Buffer != buf {
+			t.Errorf("step %d: allocated from another chunk", i)
+		}
+		buf = alloc.Buffer
+	}
+}
+
+func TestStagingBelt_AllocateAlignedOpensChunkWhenPaddingDoesNotFit(t *testing.T) {
+	belt := createTestBelt(t, 1024)
+	defer belt.Destroy()
+
+	first, err := belt.Allocate(520, make([]byte, 520))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The next multiple of 512 after 520 is 1024, the end of the chunk.
+	second, err := belt.AllocateAligned(256, 512, make([]byte, 256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Buffer == first.Buffer || second.Offset != 0 {
+		t.Errorf("got offset %d in the first chunk: %t, want offset 0 in a new chunk", second.Offset, second.Buffer == first.Buffer)
+	}
+}
+
+// failingQueue fails every WriteBuffer.
+type failingQueue struct{ hal.Queue }
+
+func (q *failingQueue) WriteBuffer(hal.Buffer, uint64, []byte) error {
+	return errors.New("write failed")
+}
+
+func TestStagingBelt_AllocateAlignedRollbackDropsThePadding(t *testing.T) {
+	dev := newTestDevice()
+	belt := New(dev, &testQueue{}, 4096, 0, 0)
+	defer belt.Destroy()
+
+	if _, err := belt.Allocate(8, make([]byte, 8)); err != nil {
+		t.Fatal(err)
+	}
+	belt.halQueue = &failingQueue{}
+	if _, err := belt.AllocateAligned(256, 512, make([]byte, 256)); err == nil {
+		t.Fatal("expected the failed write to fail the allocation")
+	}
+	belt.halQueue = &testQueue{}
+	alloc, err := belt.Allocate(8, make([]byte, 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alloc.Offset != 8 {
+		t.Errorf("offset %d after the rollback, want 8", alloc.Offset)
 	}
 }

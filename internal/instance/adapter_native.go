@@ -20,6 +20,7 @@ import (
 	"github.com/gogpu/wgpu/internal/core"
 	"github.com/gogpu/wgpu/internal/device"
 	"github.com/gogpu/wgpu/internal/encoder"
+	"github.com/gogpu/wgpu/internal/hal"
 	"github.com/gogpu/wgpu/internal/pendingwrites"
 	"github.com/gogpu/wgpu/internal/queue"
 	"github.com/gogpu/wgpu/internal/surface"
@@ -165,7 +166,11 @@ func (a *Adapter) requestDeviceHAL(desc *DeviceDescriptor) (*device.Device, *que
 	// (queue.rs:1373).
 	pool := encoder.NewPool(openDevice.Device)
 
-	q := queue.New(openDevice.Queue, pendingwrites.New(openDevice.Device, openDevice.Queue, pool, coreDevice.Tracker()))
+	var alignments hal.Alignments
+	if caps := a.core.Capabilities(); caps != nil {
+		alignments = caps.AlignmentsMask
+	}
+	q := queue.New(openDevice.Queue, pendingwrites.New(openDevice.Device, openDevice.Queue, pool, coreDevice.Tracker(), alignments))
 
 	coreDevice.SetAssociatedQueue(&core.Queue{Label: label + " Queue"})
 
