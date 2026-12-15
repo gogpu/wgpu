@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Metal: upload `_buffer_sizes` only for an entry point that reads it** (#484, by @cssbruno). The sizes list was
+  built from the whole module's runtime-sized arrays for every entry point of a stage, while naga declares the
+  `_buffer_sizes` argument only on an entry point that uses one. An entry point that uses no runtime-sized array now
+  carries no sizes bindings and reads no sizes upload; one that uses any keeps the module-wide list, as naga numbers
+  the fields over the module. The `RequiresSizesBuffer` check still reads the module-wide list, so a module that
+  needs sizes with no slot is still refused.
+
 ## [0.35.9] - 2026-12-14
 
 ### Fixed
