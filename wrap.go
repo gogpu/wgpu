@@ -41,7 +41,7 @@ func newDeviceFromHAL(
 	// Single shared encoder pool for both user command encoders and PendingWrites.
 	pool := encoder.NewPool(halDevice)
 
-	q := newQueue(halQueue, pendingwrites.New(halDevice, halQueue, pool, coreDevice.Tracker()))
+	q := newQueue(halQueue, pendingwrites.New(halDevice, halQueue, pool, coreDevice.Tracker(), hal.Alignments{}))
 
 	coreDevice.SetAssociatedQueue(&core.Queue{Label: label + " Queue"})
 

@@ -5,10 +5,151 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.35.11] - 2026-12-15
+
+### Fixed
+
+- **Metal: release the present command buffer after commit.** `Queue.Present` created its empty present command
+  buffer with `newBudgetedCommandBuffer`, which retains it past the scoped autorelease pool drain, and never
+  released that reference — one `MTLCommandBuffer` leaked per presented frame. It is now released after commit
+  (after `waitUntilScheduled` and `present` on the transaction path), as the staging writes and `WaitIdle`
+  already do. Reported in #460 by @Inmovilizame.
+- **Software: run the fragment shader of vertex-buffer draws and fill missing vertex components** (#517, by
+  @samyfodil). A pipeline whose vertex shader writes no `@location` output never ran its fragment shader — the
+  draw took its colour from the first uniform buffer or white; it now runs per pixel when the shader reads any
+  per-fragment input and once for the draw when it reads none, as the no-vertex-buffer path does. A vertex input
+  wider than its attribute's format took 0 for the missing components instead of WebGPU's `(0, 0, 0, 1)`: a
+  `vec4<f32>` position fed by a `Float32x2` attribute had `w = 0` and the primitive was lost.
+
+## [0.35.10] - 2026-12-15
 
 ### Changed
 
+- **Dependency: gpucontext v0.32.3** (dependency update, PATCH). Adds `KeyEvent.LayoutText` and changes
+  `EventSource.OnKeyPress`/`OnKeyRelease` to take `KeyEvent` (breaking, pre-1.0); wgpu uses neither `KeyEvent` nor
+  `EventSource`, and the module's gputypes requirement rises to v0.9.3, already the version wgpu pins. No
+  public-surface change and no go-line change.
+
+### Fixed
+
+- **Metal: upload `_buffer_sizes` only for an entry point that reads it** (#484, by @cssbruno). The sizes list was
+  built from the whole module's runtime-sized arrays for every entry point of a stage, while naga declares the
+  `_buffer_sizes` argument only on an entry point that uses one. An entry point that uses no runtime-sized array now
+  carries no sizes bindings and reads no sizes upload; one that uses any keeps the module-wide list, as naga numbers
+  the fields over the module. The `RequiresSizesBuffer` check still reads the module-wide list, so a module that
+  needs sizes with no slot is still refused.
+
+## [0.35.9] - 2026-12-14
+
+### Fixed
+
+- **DX12: stage texture writes at the backend's copy offset alignment** (#510, by @samyfodil). A `Queue.WriteTexture`
+  in a pending-writes batch could be silently dropped when its staging offset was not a multiple of 512
+  (`D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`, the adapter's `hal.Alignments.BufferCopyOffset`): after a 15×465 RGBA8
+  write, the next write started at offset 119040 (256 mod 512), `planBufferTextureCopies` could not represent the
+  footprint and recorded no copy and no error. Texture writes now stage at `max(256, BufferCopyOffset)` through
+  `staging.Belt.AllocateAligned`, which aligns the allocation's start offset (Rust wgpu's `StagingBelt::allocate`
+  takes an alignment per call; Rust wgpu-core avoids the case by giving each `write_texture` its own staging buffer
+  at offset 0); buffer writes keep their 8-byte packing, and a failed write's rollback restores the offset including
+  the padding.
+
+## [0.35.8] - 2026-12-14
+
+### Fixed
+
+- **Metal: completion blocks forget their block pointer when they fire** (#475, by @cssbruno). The three
+  `addCompletedHandler:` callbacks (staging release, frame completion, GPU completion tracking) dropped their other
+  registry entries but never their own `blockPtrToID` entry, so every Submit, `WriteBuffer` and `WriteTexture` left
+  one entry behind: a loop rendering and submitting frames for 5 minutes on GitHub's macOS runners grew the live heap
+  from 1.3 to 6.4 MB (about 120,000 objects kept) on Intel and from 1.4 to 4.5 MB on Apple Silicon; now the heap
+  stays flat.
+- **Metal: report `MaxNonSamplerBindings` in the adapter limits** (#476, by @cssbruno). The adapter's limits literal
+  left the field at 0, so `RequestDevice` refused `gputypes.DefaultLimits()` on every Mac ("limit MaxNonSamplerBindings
+  = 1000000 is better than the adapter's 0"); it is now `math.MaxUint32`, as Rust wgpu-hal reports it.
+- **Metal: require the sizes buffer only for a stage that has a sizes slot** (#477, by @cssbruno). A vertex entry
+  point sharing a module with a fragment-only runtime-sized array failed pipeline creation with "shader requires a
+  buffer sizes argument but no runtime-sized array binding was found", although its MSL takes no sizes argument; the
+  check is `stageLayout.SizesSlot >= 0` again, as it was before v0.34.7.
+- **Logging goes through `hal.Logger` instead of `slog.Default()`** (#478, by @cssbruno). 94 package-level `slog`
+  calls bypassed `SetLogger`: an application could neither silence nor redirect them, and messages at Info and above
+  printed to stderr by default. All of them now use the wgpu logger. Applications that relied on those messages
+  without calling `SetLogger` need `wgpu.SetLogger(slog.Default())`, as the documentation already says.
+- **Vulkan: per-dimension compute dispatch limit, and tests fixed for real drivers** (#487, by @cssbruno).
+  `maxComputeWorkgroupsPerDimension` took Vulkan's X count alone; NVIDIA and Intel ANV report 2147483647 in X but
+  65535 in Y and Z, so a dispatch like (1, 100000, 1) passed validation and tripped VUID-vkCmdDispatch-groupCountY-00387.
+  It is now the minimum of the three, as in Rust wgpu-hal. The foreign-display test creates its instance on the
+  software backend (it segfaulted where libEGL loads), and the `internal/hal` tests restore the backend registry they
+  register mocks in, so `go test ./...` passes on machines with real drivers and with `-count=2` (takes over #486
+  and #490).
+- **GLES on NVIDIA's EGL, and pixel unpack buffer offsets out of pointer slots** (#488, by @cssbruno). EGL was asked
+  for a 3.3 core context, which NVIDIA returns exactly (Mesa returns its newest, 4.6), so shaders compiled as GLSL
+  3.30 with no compute or storage buffers and 148 GLES tests failed on NVIDIA's EGL; the backend now asks for the
+  newest desktop core context. Timestamp query sets are created on Linux (the stub returned
+  `ErrTimestampsNotSupported`), the ES MSAA test clears to a value without a rounding tie, and `CopyBufferToTexture`
+  passes the `PIXEL_UNPACK_BUFFER` offset as a `uintptr` through new `TexSubImage*FromBuffer` wrappers instead of keeping
+  `unsafe.Pointer(uintptr(offset))` alive across the goffi call; `go vet` is clean on Linux and Windows (takes over
+  #489).
+- **Vulkan: `MultiDrawIndirectCount` segfault and the missing `drawIndirectCount` feature** (#493, by @cssbruno).
+  `vkCmdDrawIndirectCount` and `vkCmdDrawIndexedIndirectCount` are loaded with the other device commands and called
+  through the FFI (the hand-written function-pointer cast is gone), `FeatureMultiDrawIndirectCount` is offered only
+  when the device reports `drawIndirectCount` and is enabled on `Open`, and `TestDrawIndirectCount` draws through a
+  count buffer on every backend and adapter that offers the feature; with `WGPU_REQUIRE` naming `vulkan` or `vvl`
+  the test fails unless a Vulkan device ran the draws, and the lavapipe job runs it.
+- **Vulkan: per-stage subgroup shader modules, and spec decode bounds in the compressed-texture test** (#495, by
+  @cssbruno). A module declaring a subgroup capability with an entry point in a stage outside the device's
+  `subgroupSupportedStages` (lavapipe excludes vertex) is compiled per stage, as Rust wgpu-hal does for every module;
+  the compressed-texture test allows the D3D11.3 3% endpoint term for interpolated BC1–BC5 entries and one float
+  rounding of the 8-bit code for BC7, ETC2 and EAC (one 16-bit code for EAC).
+- **Vulkan: report the driver name and version in `AdapterInfo`** (#497, by @cssbruno). The adapter reads
+  `VkPhysicalDeviceDriverProperties` and reports the driver name and version as `Driver`/`DriverInfo` (for example
+  `NVIDIA`, `620.73.04`) instead of `"Vulkan"` and the API version, as Rust wgpu-hal does; a device that cannot
+  report them keeps the old values. This changes what `Driver` holds on Vulkan: code that matched `Driver == "Vulkan"`
+  to recognize the backend should look at `Backend`.
+
+### Performance
+
+- **Vulkan: the generated FFI wrappers stop allocating per call** (#482, by @cssbruno). Every generated wrapper moved
+  its pointer arguments to the heap (3–6 allocations per `vkCmd*` call); `ffiCall` now hides the argument block and
+  result from escape analysis, and the generator marks pointer parameters with cgo's `_Cgo_always_false` escape
+  pattern so what a pointer argument points to still escapes as before. `commands_gen.go` is regenerated first (it
+  had drifted from `cmd/vk-gen`). Arguments moved to heap in `commands_gen.go`: 2,635 → 3; `CmdDraw` 187 ns,
+  3 allocs → 150 ns, 0 allocs; `CmdBindDescriptorSets` 290 ns, 6 allocs → 237 ns, 0 allocs; a 10,000-draw frame
+  110,221 → 20,128 allocations, 6.98 → 5.83 ms CPU (Fedora 44 x86_64, i7-12700, RTX 3070 Ti, NVIDIA 620.73.04,
+  Go 1.27.0, goffi v0.6.8).
+- **Two per-draw allocations removed: texture labels and binders' dynamic offsets** (#480, by @cssbruno).
+  `withTextureLabel` returns early when there is no error (the `errors.As` call sent its target to the heap on every
+  texture usage merge), `Binder.SetGroup` reuses its dynamic-offsets backing array, and GLES clones the slice it
+  keeps until playback — the HAL contract now says a backend that keeps offsets past `SetBindGroup` must copy them.
+  `BenchmarkDrawTexturedQuadsSharedFrameEncoder` (noop HAL, Linux, i7-12700, Go 1.27.0), allocs/op: 217 → 178 at
+  20 draws/frame, 659 → 460 at 100 (about two per draw; wall time within noise).
+- **Queue: stop allocating per `Submit` and `WriteTexture`** (#504, by @cssbruno; items 1–3 of #502). The barrier
+  trackers' resolver maps are built only after the no-transitions early return; `HalBufferList` returns a slice of
+  a `[1]hal.CommandBuffer` held by the command buffer and the queue reuses its submit list under its lock, cleared
+  on both the success and error paths; `WriteTexture` converts its descriptors into scratch kept on the queue.
+  `QueueSubmit` 461 → 364 ns, 232 → 72 B/op, 6 → 2 allocs/op; `WriteTextureAllocs` 119 → 92 ns, 80 → 0 B/op, 3 → 0
+  (noop HAL, Linux, i7-12700, Go 1.27.0).
+
+### Changed
+
+- **Go 1.27 floor.** Requires Go 1.27 or newer (was Go 1.25). Go 1.25 is out of support since 1.27 shipped, 1.26
+  leaves the support window when 1.28 ships (~Feb 2027), and one supported version keeps the CI matrix honest.
+  `go.mod` moves to `go 1.27.0` (the `tools/` module follows in the same change), and the README requirements line
+  follows. CI pins `GOTOOLCHAIN: local`: the build and tool legs read `go-version-file: go.mod` (the Android preview
+  included), the test suite runs on the `stable` alias plus a `test-minimum` job on the `go.mod` floor, and
+  `readme-parity` keeps `go.mod` and the README line in agreement. PATCH-level: the public interface is unchanged.
+- **Dependency: naga v0.22.9** (dependency update, PATCH). The Go 1.27-floor release of the shader compiler (the
+  floor raise plus HLSL and SPIR-V codegen allocation cuts).
+- **Dependency: gputypes v0.9.3** (dependency update, PATCH). The Go 1.27-floor release of the shared type
+  definitions; public API unchanged.
+- **Dependency: gpucontext v0.32.2** (dependency update, PATCH). The Go 1.27-floor release of the shared
+  interfaces; public API unchanged.
+- **Dependency: go-webgpu/goffi v0.6.9** (dependency update, PATCH). The Go 1.27-floor release of the FFI layer:
+  the opt-in `goffi_cgo_dl` Linux cgo bridge, NetBSD amd64/arm64, descriptor validation, Windows `GetLastError`
+  as errno (42 argument slots), the fakecgo spill slots, the System V scalar fast path, a variadic AL fix,
+  no per-call allocation in the arm64 layout, and `ErrNoCgoRuntime`.
+- **Dependency: go-webgpu/webgpu v0.6.1** (dependency update, PATCH; the `-tags rust` build only — the default build
+  does not import the binding). The Go 1.27-floor release of the binding: `go.mod` `go 1.27.0`, goffi v0.6.9; public
+  API unchanged.
 - **Dependency: go-webgpu/webgpu v0.6.0** (dependency update, PATCH; the `-tags rust` build only — the default build
   does not import the binding). The binding's device-scoped error scopes and device-lost API: `PushErrorScope`
   returns an error, `PopErrorScope() (*GPUError, error)` replaces `PopErrorScopeAsync`, `ErrErrorScopeEmpty` names

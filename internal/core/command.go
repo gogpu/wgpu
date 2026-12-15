@@ -830,6 +830,7 @@ func (e *CoreCommandEncoder) Finish() (*CoreCommandBuffer, error) {
 
 	cb := &CoreCommandBuffer{
 		raw:     halCmdBuffer,
+		single:  [1]hal.CommandBuffer{halCmdBuffer},
 		device:  e.device,
 		mutable: e.mutable,
 		label:   e.label,
@@ -1948,6 +1949,11 @@ type CoreCommandBuffer struct {
 	// Reference: Rust wgpu-core InnerCommandEncoder.list (command/mod.rs:551)
 	halBuffers []hal.CommandBuffer
 
+	// single backs the list HalBufferList returns for single-CB recording, so
+	// the common case returns a slice of it instead of allocating one per
+	// call. Finish sets it together with raw; it is never written again.
+	single [1]hal.CommandBuffer
+
 	// device is the parent device.
 	device *Device
 
@@ -1972,6 +1978,9 @@ func (cb *CoreCommandBuffer) Raw() hal.CommandBuffer {
 // This is used by Queue.Submit() to flatten multiple CBs from a single
 // encoder into the combined submission list.
 //
+// The returned slice is shared with the command buffer, as the multi-CB list
+// always was: callers must not modify it.
+//
 // Reference: Rust wgpu-core BakedCommands.encoder.list
 func (cb *CoreCommandBuffer) HalBufferList() []hal.CommandBuffer {
 	if len(cb.halBuffers) > 0 {
@@ -1979,6 +1988,9 @@ func (cb *CoreCommandBuffer) HalBufferList() []hal.CommandBuffer {
 	}
 	if cb.raw == nil {
 		return nil
+	}
+	if cb.single[0] != nil {
+		return cb.single[:]
 	}
 	return []hal.CommandBuffer{cb.raw}
 }
