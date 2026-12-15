@@ -2272,6 +2272,14 @@ func (c *CopyTextureToBufferCommand) Execute(ctx *gl.Context) {
 		}
 	}
 
+	// The GL buffer gets the copied bytes too: a copy, vertex fetch or shader
+	// that reads the buffer on the GPU reads it, not the shadow.
+	if c.dstBuffer.id != 0 {
+		ctx.BindBuffer(gl.COPY_WRITE_BUFFER, c.dstBuffer.id)
+		ctx.BufferSubData(gl.COPY_WRITE_BUFFER, int(c.dstOffset), int(requiredSize-c.dstOffset), unsafe.Pointer(&c.dstBuffer.data[c.dstOffset]))
+		ctx.BindBuffer(gl.COPY_WRITE_BUFFER, 0)
+	}
+
 	// Restore the previous FBO binding.
 	ctx.BindFramebuffer(gl.FRAMEBUFFER, uint32(prevFBO))
 }
