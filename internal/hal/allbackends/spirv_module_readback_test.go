@@ -25,8 +25,7 @@ import (
 
 // spirvRenderShader draws a triangle over the top left of the target, NDC y
 // pointing up: row 0 is inside it and the bottom row is not. Its color comes
-// from a uniform through a varying. The uniform is visible to both stages,
-// as a WebGL program's are.
+// from a uniform through a varying, so only the vertex stage reads it.
 const spirvRenderShader = `
 @group(0) @binding(0) var<uniform> color: vec4<f32>;
 
@@ -83,121 +82,137 @@ func newSPIRVModule(t *testing.T, device *wgpu.Device, wgsl string) *wgpu.Shader
 	return module
 }
 
+// TestSPIRVModuleRender draws with the uniform visible to both stages, as a
+// WebGL program's uniforms are, and to the vertex stage alone. The SPIR-V
+// frontend puts every global in every function, so in the second case the
+// fragment entry point must not take the uniform its stage has no binding for.
 func TestSPIRVModuleRender(t *testing.T) {
 	forEachOverrideBackend(t, 0, func(t *testing.T, device *wgpu.Device) {
 		module := newSPIRVModule(t, device, spirvRenderShader)
-		bgl, err := device.CreateBindGroupLayout(&wgpu.BindGroupLayoutDescriptor{Label: "spirv-bgl", Entries: []gputypes.BindGroupLayoutEntry{{
-			Binding:    0,
-			Visibility: wgpu.ShaderStageVertex | wgpu.ShaderStageFragment,
-			Buffer:     &gputypes.BufferBindingLayout{Type: gputypes.BufferBindingTypeUniform},
-		}}})
-		if err != nil {
-			t.Fatalf("CreateBindGroupLayout: %v", err)
-		}
-		t.Cleanup(bgl.Release)
-		layout, err := device.CreatePipelineLayout(&wgpu.PipelineLayoutDescriptor{Label: "spirv-pl", BindGroupLayouts: []*wgpu.BindGroupLayout{bgl}})
-		if err != nil {
-			t.Fatalf("CreatePipelineLayout: %v", err)
-		}
-		t.Cleanup(layout.Release)
-		pipeline, err := device.CreateRenderPipeline(&wgpu.RenderPipelineDescriptor{
-			Label:  "spirv-render",
-			Layout: layout,
-			Vertex: wgpu.VertexState{Module: module, EntryPoint: "vs"},
-			Fragment: &wgpu.FragmentState{
-				Module:     module,
-				EntryPoint: "fs",
-				Targets:    []gputypes.ColorTargetState{{Format: gputypes.TextureFormatRGBA8Unorm, WriteMask: gputypes.ColorWriteMaskAll}},
-			},
-			Primitive:   gputypes.PrimitiveState{Topology: gputypes.PrimitiveTopologyTriangleList, CullMode: gputypes.CullModeNone},
-			Multisample: gputypes.MultisampleState{Count: 1, Mask: 0xFFFFFFFF},
-		})
-		if err != nil {
-			t.Fatalf("CreateRenderPipeline: %v", err)
-		}
-		t.Cleanup(pipeline.Release)
-
-		uniform := newPublicBuffer(t, device, 16, wgpu.BufferUsageUniform|wgpu.BufferUsageCopyDst)
-		data := make([]byte, 16)
-		for i, c := range []float32{0.2, 0.4, 0.6, 1} {
-			binary.LittleEndian.PutUint32(data[4*i:], math.Float32bits(c))
-		}
-		if err := device.Queue().WriteBuffer(uniform, 0, data); err != nil {
-			t.Fatalf("WriteBuffer: %v", err)
-		}
-		bg, err := device.CreateBindGroup(&wgpu.BindGroupDescriptor{Label: "spirv-bg", Layout: bgl,
-			Entries: []wgpu.BindGroupEntry{{Binding: 0, Buffer: uniform, Size: 16}}})
-		if err != nil {
-			t.Fatalf("CreateBindGroup: %v", err)
-		}
-		t.Cleanup(bg.Release)
-
-		target, err := device.CreateTexture(&wgpu.TextureDescriptor{
-			Label:         "spirv-target",
-			Size:          wgpu.Extent3D{Width: overrideTargetWidth, Height: overrideTargetHeight, DepthOrArrayLayers: 1},
-			MipLevelCount: 1,
-			SampleCount:   1,
-			Dimension:     gputypes.TextureDimension2D,
-			Format:        gputypes.TextureFormatRGBA8Unorm,
-			Usage:         wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageCopySrc,
-		})
-		if err != nil {
-			t.Fatalf("CreateTexture: %v", err)
-		}
-		t.Cleanup(target.Release)
-		view, err := device.CreateTextureView(target, nil)
-		if err != nil {
-			t.Fatalf("CreateTextureView: %v", err)
-		}
-		t.Cleanup(view.Release)
-		const words = overrideTargetWidth * overrideTargetHeight
-		staging := newPublicBuffer(t, device, words*4, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
-
-		enc, err := device.CreateCommandEncoder(nil)
-		if err != nil {
-			t.Fatalf("CreateCommandEncoder: %v", err)
-		}
-		pass, err := enc.BeginRenderPass(&wgpu.RenderPassDescriptor{
-			ColorAttachments: []wgpu.RenderPassColorAttachment{{
-				View:       view,
-				LoadOp:     gputypes.LoadOpClear,
-				StoreOp:    gputypes.StoreOpStore,
-				ClearValue: gputypes.Color{R: 1, G: 0, B: 0, A: 1},
-			}},
-		})
-		if err != nil {
-			t.Fatalf("BeginRenderPass: %v", err)
-		}
-		pass.SetPipeline(pipeline)
-		pass.SetBindGroup(0, bg, nil)
-		pass.Draw(gputypes.DrawArgs{VertexCount: 3, InstanceCount: 1})
-		if err := pass.End(); err != nil {
-			t.Fatalf("End: %v", err)
-		}
-		enc.CopyTextureToBuffer(target, staging, []wgpu.BufferTextureCopy{{
-			BufferLayout: wgpu.ImageDataLayout{BytesPerRow: overrideTargetWidth * 4, RowsPerImage: overrideTargetHeight},
-			TextureBase:  wgpu.ImageCopyTexture{Texture: target},
-			Size:         wgpu.Extent3D{Width: overrideTargetWidth, Height: overrideTargetHeight, DepthOrArrayLayers: 1},
-		}})
-		cmd, err := enc.Finish()
-		if err != nil {
-			t.Fatalf("Finish: %v", err)
-		}
-		if _, err := device.Queue().Submit(cmd); err != nil {
-			t.Fatalf("Submit: %v", err)
-		}
-
-		out := readPublicBuffer(t, staging, words)
-		var top, bottom [4]byte
-		binary.LittleEndian.PutUint32(top[:], out[0])
-		binary.LittleEndian.PutUint32(bottom[:], out[(overrideTargetHeight-1)*overrideTargetWidth])
-		if want := [4]byte{51, 102, 153, 255}; top != want {
-			t.Errorf("top-left pixel = %v, want the uniform's color %v", top, want)
-		}
-		if want := [4]byte{255, 0, 0, 255}; bottom != want {
-			t.Errorf("bottom-left pixel = %v, want the clear color %v", bottom, want)
+		for _, c := range []struct {
+			name       string
+			visibility gputypes.ShaderStages
+		}{
+			{"both stages", wgpu.ShaderStageVertex | wgpu.ShaderStageFragment},
+			{"vertex only", wgpu.ShaderStageVertex},
+		} {
+			t.Run(c.name, func(t *testing.T) { drawSPIRVTriangle(t, device, module, c.visibility) })
 		}
 	})
+}
+
+func drawSPIRVTriangle(t *testing.T, device *wgpu.Device, module *wgpu.ShaderModule, visibility gputypes.ShaderStages) {
+	bgl, err := device.CreateBindGroupLayout(&wgpu.BindGroupLayoutDescriptor{Label: "spirv-bgl", Entries: []gputypes.BindGroupLayoutEntry{{
+		Binding:    0,
+		Visibility: visibility,
+		Buffer:     &gputypes.BufferBindingLayout{Type: gputypes.BufferBindingTypeUniform},
+	}}})
+	if err != nil {
+		t.Fatalf("CreateBindGroupLayout: %v", err)
+	}
+	t.Cleanup(bgl.Release)
+	layout, err := device.CreatePipelineLayout(&wgpu.PipelineLayoutDescriptor{Label: "spirv-pl", BindGroupLayouts: []*wgpu.BindGroupLayout{bgl}})
+	if err != nil {
+		t.Fatalf("CreatePipelineLayout: %v", err)
+	}
+	t.Cleanup(layout.Release)
+	pipeline, err := device.CreateRenderPipeline(&wgpu.RenderPipelineDescriptor{
+		Label:  "spirv-render",
+		Layout: layout,
+		Vertex: wgpu.VertexState{Module: module, EntryPoint: "vs"},
+		Fragment: &wgpu.FragmentState{
+			Module:     module,
+			EntryPoint: "fs",
+			Targets:    []gputypes.ColorTargetState{{Format: gputypes.TextureFormatRGBA8Unorm, WriteMask: gputypes.ColorWriteMaskAll}},
+		},
+		Primitive:   gputypes.PrimitiveState{Topology: gputypes.PrimitiveTopologyTriangleList, CullMode: gputypes.CullModeNone},
+		Multisample: gputypes.MultisampleState{Count: 1, Mask: 0xFFFFFFFF},
+	})
+	if err != nil {
+		t.Fatalf("CreateRenderPipeline: %v", err)
+	}
+	t.Cleanup(pipeline.Release)
+
+	uniform := newPublicBuffer(t, device, 16, wgpu.BufferUsageUniform|wgpu.BufferUsageCopyDst)
+	data := make([]byte, 16)
+	for i, c := range []float32{0.2, 0.4, 0.6, 1} {
+		binary.LittleEndian.PutUint32(data[4*i:], math.Float32bits(c))
+	}
+	if err := device.Queue().WriteBuffer(uniform, 0, data); err != nil {
+		t.Fatalf("WriteBuffer: %v", err)
+	}
+	bg, err := device.CreateBindGroup(&wgpu.BindGroupDescriptor{Label: "spirv-bg", Layout: bgl,
+		Entries: []wgpu.BindGroupEntry{{Binding: 0, Buffer: uniform, Size: 16}}})
+	if err != nil {
+		t.Fatalf("CreateBindGroup: %v", err)
+	}
+	t.Cleanup(bg.Release)
+
+	target, err := device.CreateTexture(&wgpu.TextureDescriptor{
+		Label:         "spirv-target",
+		Size:          wgpu.Extent3D{Width: overrideTargetWidth, Height: overrideTargetHeight, DepthOrArrayLayers: 1},
+		MipLevelCount: 1,
+		SampleCount:   1,
+		Dimension:     gputypes.TextureDimension2D,
+		Format:        gputypes.TextureFormatRGBA8Unorm,
+		Usage:         wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageCopySrc,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture: %v", err)
+	}
+	t.Cleanup(target.Release)
+	view, err := device.CreateTextureView(target, nil)
+	if err != nil {
+		t.Fatalf("CreateTextureView: %v", err)
+	}
+	t.Cleanup(view.Release)
+	const words = overrideTargetWidth * overrideTargetHeight
+	staging := newPublicBuffer(t, device, words*4, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
+
+	enc, err := device.CreateCommandEncoder(nil)
+	if err != nil {
+		t.Fatalf("CreateCommandEncoder: %v", err)
+	}
+	pass, err := enc.BeginRenderPass(&wgpu.RenderPassDescriptor{
+		ColorAttachments: []wgpu.RenderPassColorAttachment{{
+			View:       view,
+			LoadOp:     gputypes.LoadOpClear,
+			StoreOp:    gputypes.StoreOpStore,
+			ClearValue: gputypes.Color{R: 1, G: 0, B: 0, A: 1},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BeginRenderPass: %v", err)
+	}
+	pass.SetPipeline(pipeline)
+	pass.SetBindGroup(0, bg, nil)
+	pass.Draw(gputypes.DrawArgs{VertexCount: 3, InstanceCount: 1})
+	if err := pass.End(); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	enc.CopyTextureToBuffer(target, staging, []wgpu.BufferTextureCopy{{
+		BufferLayout: wgpu.ImageDataLayout{BytesPerRow: overrideTargetWidth * 4, RowsPerImage: overrideTargetHeight},
+		TextureBase:  wgpu.ImageCopyTexture{Texture: target},
+		Size:         wgpu.Extent3D{Width: overrideTargetWidth, Height: overrideTargetHeight, DepthOrArrayLayers: 1},
+	}})
+	cmd, err := enc.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if _, err := device.Queue().Submit(cmd); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	out := readPublicBuffer(t, staging, words)
+	var top, bottom [4]byte
+	binary.LittleEndian.PutUint32(top[:], out[0])
+	binary.LittleEndian.PutUint32(bottom[:], out[(overrideTargetHeight-1)*overrideTargetWidth])
+	if want := [4]byte{51, 102, 153, 255}; top != want {
+		t.Errorf("top-left pixel = %v, want the uniform's color %v", top, want)
+	}
+	if want := [4]byte{255, 0, 0, 255}; bottom != want {
+		t.Errorf("bottom-left pixel = %v, want the clear color %v", bottom, want)
+	}
 }
 
 func TestSPIRVModuleCompute(t *testing.T) {
