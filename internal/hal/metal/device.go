@@ -610,7 +610,7 @@ func (d *Device) DestroyPipelineLayout(layout hal.PipelineLayout) {
 
 // CreateShaderModule creates a shader module.
 //
-// This function parses WGSL and lowers it to naga IR. It does not write MSL,
+// This function lowers WGSL or SPIR-V to naga IR. It does not write MSL,
 // because the buffer slot for naga's `_buffer_sizes` argument comes from the
 // pipeline layout, which is not known yet. The pipeline writes the MSL later.
 // WGSL syntax and validation errors are still reported here.
@@ -618,8 +618,7 @@ func (d *Device) DestroyPipelineLayout(layout hal.PipelineLayout) {
 // Reference: Rust wgpu-hal metal/device.rs:138-145 (load_shader takes the
 // pipeline layout and is called from create_*_pipeline).
 func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.ShaderModule, error) {
-	if desc.Source.WGSL == "" {
-		// No WGSL source - just store the descriptor for later
+	if desc.Source.WGSL == "" && len(desc.Source.SPIRV) == 0 {
 		return &ShaderModule{source: desc.Source, device: d}, nil
 	}
 
@@ -627,13 +626,16 @@ func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.Shade
 
 	lowered, err := shaderir.LowerDescriptor(desc)
 	if err != nil {
+		if desc.Source.WGSL == "" {
+			return nil, fmt.Errorf("metal: %w", err)
+		}
 		return nil, fmt.Errorf("metal: failed to parse WGSL: %w", err)
 	}
 
 	// Extract workgroup sizes from entry points for compute shaders
 	workgroupSizes := extractWorkgroupSizes(lowered.IR)
 
-	hal.Logger().Debug("metal: WGSL→IR lowering",
+	hal.Logger().Debug("metal: shader→IR lowering",
 		"elapsed", time.Since(start),
 		"entryPoints", len(lowered.IR.EntryPoints),
 	)
@@ -691,7 +693,7 @@ type librarySpec struct {
 // from layout.per_stage_map, one entry point per library).
 func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, spec librarySpec) (*compiledLibrary, error) {
 	if module == nil || module.irModule == nil {
-		return nil, fmt.Errorf("metal: shader module has no WGSL source")
+		return nil, fmt.Errorf("metal: shader module has no WGSL or SPIR-V source")
 	}
 
 	start := time.Now()
