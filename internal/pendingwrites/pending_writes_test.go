@@ -39,6 +39,8 @@ type testQueue struct {
 	lastWriteData     []byte
 
 	submissionIndex uint64
+	// running is how many of the last submissions the GPU has not completed.
+	running uint64
 }
 
 // mockBatchingQueue is the command-buffer-copies queue (DX12/Vulkan/Metal).
@@ -60,7 +62,7 @@ func (q *testQueue) Submit(_ []hal.CommandBuffer) (uint64, error) {
 	return q.submissionIndex, nil
 }
 
-func (q *testQueue) PollCompleted() uint64 { return q.submissionIndex }
+func (q *testQueue) PollCompleted() uint64 { return q.submissionIndex - q.running }
 
 func (q *testQueue) WriteBuffer(buffer hal.Buffer, offset uint64, data []byte) error {
 	q.writeBufferCalls++
@@ -1517,5 +1519,57 @@ func TestPendingWrites_WriteTextureStagingAtRowAlignment(t *testing.T) {
 	}
 	if got := dev.encoder.textureCopies[0].BufferLayout.Offset; got != 256 {
 		t.Errorf("texture staged at %d, want 256", got)
+	}
+}
+
+// hostTexture is a texture the CPU writes directly, as Metal's Shared
+// textures on Apple Silicon are.
+type hostTexture struct{ testTexture }
+
+func (t *hostTexture) IsHostWritable() bool { return true }
+
+// TestPendingWrites_HostWriteKeepsQueueOrder checks that a write into a
+// host-writable texture goes straight to the texture only when nothing
+// submitted or batched before it can still reach the texture.
+func TestPendingWrites_HostWriteKeepsQueueOrder(t *testing.T) {
+	pw, _, q := createBatchingPW(t)
+	defer pw.Destroy()
+
+	tex := &hostTexture{}
+	dst := &hal.ImageCopyTexture{Texture: tex}
+	data := make([]byte, 64)
+	layout := &hal.ImageDataLayout{BytesPerRow: 64, RowsPerImage: 1}
+	size := &hal.Extent3D{Width: 16, Height: 1, DepthOrArrayLayers: 1}
+	write := func() {
+		t.Helper()
+		if err := pw.writeTexture(dst, data, layout, size); err != nil {
+			t.Fatalf("writeTexture: %v", err)
+		}
+	}
+
+	write()
+	if q.writeTextureCalls != 1 || pw.isRecording {
+		t.Fatalf("idle queue: %d direct writes, recording %v; want 1, false", q.writeTextureCalls, pw.isRecording)
+	}
+
+	// A submission the GPU has not completed, which may clear or draw into
+	// the texture, must run before the write.
+	subIdx, err := q.Submit(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.running = 1
+	pw.RecordSubmission(subIdx, q.PollCompleted(), nil, nil, nil, nil)
+	write()
+	if q.writeTextureCalls != 1 || !pw.isRecording {
+		t.Fatalf("running submission: %d direct writes, recording %v; want 1, true", q.writeTextureCalls, pw.isRecording)
+	}
+
+	// The GPU is done, but the copy waiting in the belt must still land
+	// before the next write.
+	q.running = 0
+	write()
+	if q.writeTextureCalls != 1 {
+		t.Fatalf("copy in the belt: %d direct writes, want 1", q.writeTextureCalls)
 	}
 }
