@@ -2261,7 +2261,9 @@ func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.Shade
 // deduplicates identical results: its key holds the generated HLSL on the
 // FXC path, and the WGSL, the constants and the binding options on the DXIL
 // path.
-func (d *Device) stageBytecode(module *ShaderModule, layout *PipelineLayout, stage ir.ShaderStage, entryPoint string, constants map[string]float64) ([]byte, error) {
+//
+// frag is, for a vertex stage, the fragment stage of its pipeline, or nil.
+func (d *Device) stageBytecode(module *ShaderModule, layout *PipelineLayout, stage ir.ShaderStage, entryPoint string, constants map[string]float64, frag *fragmentInterface) ([]byte, error) {
 	if module.irModule == nil {
 		if len(constants) > 0 {
 			return nil, fmt.Errorf("dx12: pipeline constants need a WGSL shader module (pre-compiled input cannot be specialized)")
@@ -2284,10 +2286,50 @@ func (d *Device) stageBytecode(module *ShaderModule, layout *PipelineLayout, sta
 		cacheSource += "\x00" + pipelineConstantsKey(constants)
 	}
 	ep := &backend.EntryPointSelector{Stage: stage, Name: entryPoint}
-	if d.useDXIL {
-		return d.compileStageDXIL(cacheSource, irModule, layout.nagaOptions, ep)
+	if stage != ir.StageVertex {
+		frag = nil
 	}
-	return d.compileStageHLSL(irModule, layout.nagaOptions, ep)
+	if frag != nil {
+		// The vertex outputs depend on what the fragment stage reads.
+		cacheSource += frag.key
+	}
+	if d.useDXIL {
+		return d.compileStageDXIL(cacheSource, irModule, layout.nagaOptions, ep, frag)
+	}
+	return d.compileStageHLSL(irModule, layout.nagaOptions, ep, frag)
+}
+
+// fragmentInterface is the fragment stage a vertex stage is compiled
+// against. D3D12 matches the vertex outputs to the pixel shader inputs
+// register by register, not by semantic, so a vertex stage that writes a
+// location the fragment stage does not read moves every later one onto the
+// wrong input. naga then writes only the outputs the fragment stage reads,
+// as Rust wgpu-hal has it do (wgpu-hal/src/dx12/device.rs, load_shader).
+type fragmentInterface struct {
+	module *ir.Module
+	fn     *ir.Function
+	key    string // what the vertex bytecode depends on, for the shader cache
+}
+
+// pipelineFragmentInterface returns the fragment entry point of a render
+// pipeline, or nil when there is none or it is not a WGSL module, where the
+// vertex stage is compiled as before.
+func pipelineFragmentInterface(frag *hal.FragmentState) *fragmentInterface {
+	if frag == nil {
+		return nil
+	}
+	sm, ok := frag.Module.(*ShaderModule)
+	if !ok || sm == nil || sm.irModule == nil || sm.irModule.IR == nil {
+		return nil
+	}
+	m := sm.irModule.IR
+	for i := range m.EntryPoints {
+		ep := &m.EntryPoints[i]
+		if ep.Stage == ir.StageFragment && (ep.Name == frag.EntryPoint || frag.EntryPoint == "") {
+			return &fragmentInterface{module: m, fn: &ep.Function, key: "\x00fragment=" + ep.Name + "\x00" + sm.wgslSource}
+		}
+	}
+	return nil
 }
 
 // pipelineConstantsKey encodes pipeline constants in key order, for cache keys.
@@ -2422,9 +2464,12 @@ func dxilShaderModel(sm d3d12.D3D_SHADER_MODEL) backend.ShaderModel {
 // The HLSL holds only the selected entry point and the layout's register
 // assignments, so the shader cache key made from it (with the entry point,
 // stage and target) is Rust's ShaderCacheKey (wgpu-hal/src/dx12/mod.rs).
-func (d *Device) compileStageHLSL(irModule *ir.Module, nagaOpts *hlsl.Options, ep *backend.EntryPointSelector) ([]byte, error) {
+func (d *Device) compileStageHLSL(irModule *ir.Module, nagaOpts *hlsl.Options, ep *backend.EntryPointSelector, frag *fragmentInterface) ([]byte, error) {
 	opts := *nagaOpts
 	opts.EntryPoint = ep
+	if frag != nil {
+		opts.FragmentEntryPoint = &hlsl.FragmentEntryPoint{Module: frag.module, Function: frag.fn}
+	}
 	hlslSource, info, err := hlsl.Compile(irModule, opts)
 	if err != nil {
 		return nil, fmt.Errorf("HLSL generation: %w", shaderir.BackendError(err))
@@ -2466,7 +2511,7 @@ func (d *Device) compileStageHLSL(irModule *ir.Module, nagaOpts *hlsl.Options, e
 // cacheSource identifies the shader: the WGSL source, plus the pipeline
 // constants for a specialized module. The shader cache key adds the DXIL
 // options (dxilCacheSource), which stand in for the HLSL text of the FXC path.
-func (d *Device) compileStageDXIL(cacheSource string, irModule *ir.Module, nagaOpts *hlsl.Options, ep *backend.EntryPointSelector) ([]byte, error) {
+func (d *Device) compileStageDXIL(cacheSource string, irModule *ir.Module, nagaOpts *hlsl.Options, ep *backend.EntryPointSelector, frag *fragmentInterface) ([]byte, error) {
 	opts := d.dxilOptions()
 	opts.BindingMap = hlslToDXILBindingMap(nagaOpts.BindingMap)
 	opts.SamplerBufferBindingMap = hlslToDXILSamplerBufferBindingMap(nagaOpts.SamplerBufferBindingMap)
@@ -2477,6 +2522,9 @@ func (d *Device) compileStageDXIL(cacheSource string, irModule *ir.Module, nagaO
 	}
 	// A DXIL container holds one entry point.
 	opts.EntryPoint = ep
+	if frag != nil {
+		opts.FragmentEntryPoint = &dxil.FragmentEntryPoint{Module: frag.module, Function: frag.fn}
+	}
 
 	cacheKey := NewShaderCacheKey(dxilCacheSource(cacheSource, &opts), ep.Name, ep.Stage, "dxil")
 	if cached, ok := d.shaderCache.Get(cacheKey); ok {
@@ -2619,7 +2667,8 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 	var vsBytecode, psBytecode []byte
 	if desc.Vertex.Module != nil {
 		if sm, ok := desc.Vertex.Module.(*ShaderModule); ok {
-			bc, err := d.stageBytecode(sm, pipelineLayout, ir.StageVertex, desc.Vertex.EntryPoint, desc.Vertex.Constants)
+			bc, err := d.stageBytecode(sm, pipelineLayout, ir.StageVertex, desc.Vertex.EntryPoint, desc.Vertex.Constants,
+				pipelineFragmentInterface(desc.Fragment))
 			if err != nil {
 				return nil, fmt.Errorf("dx12: vertex shader compilation failed: %w", err)
 			}
@@ -2628,7 +2677,7 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 	}
 	if desc.Fragment != nil && desc.Fragment.Module != nil {
 		if sm, ok := desc.Fragment.Module.(*ShaderModule); ok {
-			bc, err := d.stageBytecode(sm, pipelineLayout, ir.StageFragment, desc.Fragment.EntryPoint, desc.Fragment.Constants)
+			bc, err := d.stageBytecode(sm, pipelineLayout, ir.StageFragment, desc.Fragment.EntryPoint, desc.Fragment.Constants, nil)
 			if err != nil {
 				return nil, fmt.Errorf("dx12: fragment shader compilation failed: %w", err)
 			}
@@ -2779,7 +2828,7 @@ func (d *Device) CreateComputePipeline(desc *hal.ComputePipelineDescriptor) (hal
 	}
 
 	// Deferred shader compilation: compile WGSL with pipeline-specific naga options.
-	bytecode, err := d.stageBytecode(shaderModule, pipelineLayout, ir.StageCompute, desc.Compute.EntryPoint, desc.Compute.Constants)
+	bytecode, err := d.stageBytecode(shaderModule, pipelineLayout, ir.StageCompute, desc.Compute.EntryPoint, desc.Compute.Constants, nil)
 	if err != nil {
 		return nil, fmt.Errorf("dx12: compute shader compilation failed: %w", err)
 	}

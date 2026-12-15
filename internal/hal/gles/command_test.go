@@ -138,6 +138,26 @@ func TestCommandEncoder_CopyBufferToBuffer(t *testing.T) {
 	}
 }
 
+// passCommands returns the commands a render pass recorded after it began,
+// without the ResetScissorCommand every pass starts with, and fails the test
+// unless the pass recorded exactly one.
+func passCommands(t *testing.T, enc *CommandEncoder) []Command {
+	t.Helper()
+	var out []Command
+	resets := 0
+	for _, c := range enc.commands {
+		if _, ok := c.(*ResetScissorCommand); ok {
+			resets++
+			continue
+		}
+		out = append(out, c)
+	}
+	if resets != 1 {
+		t.Fatalf("the pass recorded %d ResetScissorCommand, want 1", resets)
+	}
+	return out
+}
+
 func TestRenderPassEncoder_Draw(t *testing.T) {
 	enc := &CommandEncoder{}
 	_ = enc.BeginEncoding("test")
@@ -149,13 +169,14 @@ func TestRenderPassEncoder_Draw(t *testing.T) {
 
 	rpe.Draw(gputypes.DrawArgs{VertexCount: 3, InstanceCount: 1})
 
-	if len(enc.commands) != 1 {
-		t.Fatalf("expected 1 command, got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(cmds))
 	}
 
-	cmd, ok := enc.commands[0].(*DrawCommand)
+	cmd, ok := cmds[0].(*DrawCommand)
 	if !ok {
-		t.Fatalf("expected DrawCommand, got %T", enc.commands[0])
+		t.Fatalf("expected DrawCommand, got %T", cmds[0])
 	}
 
 	if cmd.vertexCount != 3 {
@@ -213,13 +234,14 @@ func TestRenderPassEncoder_SetViewport(t *testing.T) {
 
 	rpe.SetViewport(gputypes.Viewport{X: 10, Y: 20, Width: 800, Height: 600, MinDepth: 0.0, MaxDepth: 1.0})
 
-	if len(enc.commands) != 1 {
-		t.Fatalf("expected 1 command, got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(cmds))
 	}
 
-	cmd, ok := enc.commands[0].(*SetViewportCommand)
+	cmd, ok := cmds[0].(*SetViewportCommand)
 	if !ok {
-		t.Fatalf("expected SetViewportCommand, got %T", enc.commands[0])
+		t.Fatalf("expected SetViewportCommand, got %T", cmds[0])
 	}
 
 	if cmd.x != 10 || cmd.y != 20 {
@@ -241,13 +263,14 @@ func TestRenderPassEncoder_SetScissorRect(t *testing.T) {
 
 	rpe.SetScissorRect(gputypes.ScissorRect{X: 50, Y: 50, Width: 400, Height: 300})
 
-	if len(enc.commands) != 1 {
-		t.Fatalf("expected 1 command, got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(cmds))
 	}
 
-	cmd, ok := enc.commands[0].(*SetScissorCommand)
+	cmd, ok := cmds[0].(*SetScissorCommand)
 	if !ok {
-		t.Fatalf("expected SetScissorCommand, got %T", enc.commands[0])
+		t.Fatalf("expected SetScissorCommand, got %T", cmds[0])
 	}
 
 	if cmd.x != 50 || cmd.y != 50 {
@@ -300,13 +323,14 @@ func TestRenderPassEncoder_SetScissorRect_PassThrough(t *testing.T) {
 
 	rpe.SetScissorRect(gputypes.ScissorRect{X: 50, Y: 100, Width: 400, Height: 200})
 
-	if len(enc.commands) != 1 {
-		t.Fatalf("expected 1 command, got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(cmds))
 	}
 
-	cmd, ok := enc.commands[0].(*SetScissorCommand)
+	cmd, ok := cmds[0].(*SetScissorCommand)
 	if !ok {
-		t.Fatalf("expected SetScissorCommand, got %T", enc.commands[0])
+		t.Fatalf("expected SetScissorCommand, got %T", cmds[0])
 	}
 
 	// Verify the command stores WebGPU coordinates directly (no Y-flip)
@@ -341,8 +365,9 @@ func TestRenderPassEncoder_SetVertexBuffer(t *testing.T) {
 	}
 	// The attributes are set up at the draw, with the pipeline's layout
 	// (TestVertexBufferBindingOrder).
-	if len(enc.commands) != 0 {
-		t.Errorf("expected no command before the draw, got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 0 {
+		t.Errorf("expected no command before the draw, got %d", len(cmds))
 	}
 }
 
@@ -361,23 +386,24 @@ func TestRenderPassEncoder_ClearColorOnLoad(t *testing.T) {
 	_ = enc.BeginRenderPass(desc)
 
 	// BeginRenderPass emits: SetDrawColorBuffersCommand + ClearColorBufferCommand
-	if len(enc.commands) != 2 {
-		t.Fatalf("expected 2 commands (draw buffers + clear), got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 2 {
+		t.Fatalf("expected 2 commands (draw buffers + clear), got %d", len(cmds))
 	}
 
 	// First command: SetDrawColorBuffersCommand
-	drawBufsCmd, ok := enc.commands[0].(*SetDrawColorBuffersCommand)
+	drawBufsCmd, ok := cmds[0].(*SetDrawColorBuffersCommand)
 	if !ok {
-		t.Fatalf("expected SetDrawColorBuffersCommand, got %T", enc.commands[0])
+		t.Fatalf("expected SetDrawColorBuffersCommand, got %T", cmds[0])
 	}
 	if drawBufsCmd.count != 1 {
 		t.Errorf("draw buffer count = %d, want 1", drawBufsCmd.count)
 	}
 
 	// Second command: ClearColorBufferCommand (per-buffer clear via glClearBufferfv)
-	cmd, ok := enc.commands[1].(*ClearColorBufferCommand)
+	cmd, ok := cmds[1].(*ClearColorBufferCommand)
 	if !ok {
-		t.Fatalf("expected ClearColorBufferCommand, got %T", enc.commands[1])
+		t.Fatalf("expected ClearColorBufferCommand, got %T", cmds[1])
 	}
 
 	if cmd.drawBuffer != 0 {
@@ -421,13 +447,14 @@ func TestRenderPassEncoder_SetBlendConstant(t *testing.T) {
 	color := &gputypes.Color{R: 0.2, G: 0.4, B: 0.6, A: 0.8}
 	rpe.SetBlendConstant(color)
 
-	if len(enc.commands) != 1 {
-		t.Fatalf("expected 1 command, got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(cmds))
 	}
 
-	cmd, ok := enc.commands[0].(*SetBlendConstantCommand)
+	cmd, ok := cmds[0].(*SetBlendConstantCommand)
 	if !ok {
-		t.Fatalf("expected SetBlendConstantCommand, got %T", enc.commands[0])
+		t.Fatalf("expected SetBlendConstantCommand, got %T", cmds[0])
 	}
 
 	const epsilon = 0.0001
@@ -447,13 +474,14 @@ func TestRenderPassEncoder_SetStencilReference(t *testing.T) {
 
 	rpe.SetStencilReference(128)
 
-	if len(enc.commands) != 1 {
-		t.Fatalf("expected 1 command, got %d", len(enc.commands))
+	cmds := passCommands(t, enc)
+	if len(cmds) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(cmds))
 	}
 
-	cmd, ok := enc.commands[0].(*SetStencilRefCommand)
+	cmd, ok := cmds[0].(*SetStencilRefCommand)
 	if !ok {
-		t.Fatalf("expected SetStencilRefCommand, got %T", enc.commands[0])
+		t.Fatalf("expected SetStencilRefCommand, got %T", cmds[0])
 	}
 
 	if cmd.ref != 128 {

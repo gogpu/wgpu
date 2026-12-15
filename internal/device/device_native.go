@@ -414,6 +414,97 @@ func resolveViewDimension(texture *resource.Texture, requested gputypes.TextureV
 	}
 }
 
+// validateTextureViewRange checks the resolved view against the texture it
+// views, as WebGPU createView does: the mip levels and array layers must
+// exist, the view dimension must suit the texture's dimension (and be 2D for
+// a multisampled texture), the layer count must suit the view dimension, a
+// cube view needs a square texture, and the aspect must be one the format
+// has. Without it the view reaches the
+// driver, which Vulkan rejects (VUID-VkImageViewCreateInfo-image-06728,
+// -subresourceRange-01478 and others). A texture core does not know (a bare
+// wrapper) cannot be checked.
+func validateTextureViewRange(texture *resource.Texture, v *hal.TextureViewDescriptor) error {
+	ct := texture.CoreTexture()
+	if ct == nil {
+		return nil
+	}
+	if err := checkTextureViewShape(ct, v); err != nil {
+		return fmt.Errorf("wgpu: CreateTextureView: %w", err)
+	}
+	return nil
+}
+
+// checkTextureViewShape is validateTextureViewRange for a texture core knows.
+func checkTextureViewShape(ct *core.Texture, v *hal.TextureViewDescriptor) *core.CreateTextureViewError {
+	mips := ct.MipLevelCount()
+	if v.BaseMipLevel >= mips || v.MipLevelCount > mips-v.BaseMipLevel {
+		return &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidMipLevelRange,
+			Base: v.BaseMipLevel, Count: v.MipLevelCount, Available: mips}
+	}
+	// The dimension first, as wgpu-core does: a 2D-array view of a 3D
+	// texture is the wrong dimension, not too many layers.
+	dim, size := ct.Dimension(), ct.Size()
+	if err := checkTextureViewDimension(v, dim, size); err != nil {
+		return err
+	}
+	// A multisampled texture has 2D views only.
+	if ct.SampleCount() > 1 && v.Dimension != gputypes.TextureViewDimension2D {
+		return &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidMultisampledDimension,
+			ViewDimension: v.Dimension}
+	}
+	layers := uint32(1)
+	if dim == gputypes.TextureDimension2D {
+		layers = size.DepthOrArrayLayers
+	}
+	if v.BaseArrayLayer >= layers || v.ArrayLayerCount > layers-v.BaseArrayLayer {
+		return &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidArrayLayerRange,
+			Base: v.BaseArrayLayer, Count: v.ArrayLayerCount, Available: layers}
+	}
+	format := ct.Format()
+	if (v.Aspect == gputypes.TextureAspectStencilOnly && !format.HasStencil()) ||
+		(v.Aspect == gputypes.TextureAspectDepthOnly && !format.HasDepth()) {
+		return &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidAspect,
+			TextureFormat: format, Aspect: v.Aspect}
+	}
+	return nil
+}
+
+// checkTextureViewDimension checks the view dimension against the texture's
+// dimension and size, and the layer count against the view dimension (WebGPU
+// createView; Rust wgpu-core InvalidTextureViewDimension,
+// InvalidCubeTextureViewSize and the layer count errors).
+func checkTextureViewDimension(v *hal.TextureViewDescriptor, dim gputypes.TextureDimension, size gputypes.Extent3D) *core.CreateTextureViewError {
+	want := gputypes.TextureDimension2D
+	switch v.Dimension {
+	case gputypes.TextureViewDimension1D:
+		want = gputypes.TextureDimension1D
+	case gputypes.TextureViewDimension3D:
+		want = gputypes.TextureDimension3D
+	}
+	if dim != want {
+		return &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidDimension,
+			ViewDimension: v.Dimension, TextureDimension: dim}
+	}
+	layerCountErr := &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidLayerCount,
+		ViewDimension: v.Dimension, Count: v.ArrayLayerCount}
+	switch v.Dimension {
+	case gputypes.TextureViewDimension1D, gputypes.TextureViewDimension2D, gputypes.TextureViewDimension3D:
+		if v.ArrayLayerCount != 1 {
+			return layerCountErr
+		}
+	case gputypes.TextureViewDimensionCube, gputypes.TextureViewDimensionCubeArray:
+		if v.Dimension == gputypes.TextureViewDimensionCube && v.ArrayLayerCount != 6 ||
+			v.ArrayLayerCount == 0 || v.ArrayLayerCount%6 != 0 {
+			return layerCountErr
+		}
+		if size.Width != size.Height {
+			return &core.CreateTextureViewError{Kind: core.CreateTextureViewErrorInvalidCubeSize,
+				ViewDimension: v.Dimension, Width: size.Width, Height: size.Height}
+		}
+	}
+	return nil
+}
+
 // validateTextureViewDescriptor checks an explicit view descriptor against the
 // texture's format support. A texture without a known format (a bare wrapper)
 // cannot be checked.
@@ -459,6 +550,10 @@ func (d *Device) CreateTextureView(texture *resource.Texture, halDesc *hal.Textu
 	halDesc.ArrayLayerCount = resolveViewLayerCount(texture, halDesc.Dimension,
 		halDesc.BaseArrayLayer, halDesc.ArrayLayerCount)
 	halDesc.MipLevelCount = resolveViewMipCount(texture, halDesc.BaseMipLevel, halDesc.MipLevelCount)
+
+	if err := validateTextureViewRange(texture, halDesc); err != nil {
+		return nil, err
+	}
 
 	halView, err := halDevice.CreateTextureView(halTexture, halDesc)
 	if err != nil {
@@ -1069,6 +1164,9 @@ func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, ext
 
 	if err := core.ValidateRenderPipelineDescriptor(halDesc, d.core.Limits, d.core.Features); err != nil {
 		return nil, err
+	}
+	if err := d.core.RequireDownlevelFlags(core.RenderPipelineDownlevelFlags(halDesc)); err != nil {
+		return nil, fmt.Errorf("wgpu: CreateRenderPipeline %q: %w", halDesc.Label, err)
 	}
 	resolveDepthCompare(halDesc.DepthStencil) // after validation: its absence is checked there
 

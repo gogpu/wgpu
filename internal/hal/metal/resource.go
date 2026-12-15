@@ -260,11 +260,15 @@ func (l *PipelineLayout) Destroy() {
 
 // RenderPipeline implements hal.RenderPipeline for Metal.
 type RenderPipeline struct {
-	raw           ID // id<MTLRenderPipelineState>
-	device        *Device
-	layout        *PipelineLayout // for SetBindGroup slot offset lookup
-	cullMode      MTLCullMode
-	frontFace     MTLWinding
+	raw       ID // id<MTLRenderPipelineState>
+	device    *Device
+	layout    *PipelineLayout // for SetBindGroup slot offset lookup
+	cullMode  MTLCullMode
+	frontFace MTLWinding
+	// depthClipMode is Clamp for a pipeline with unclippedDepth. Metal takes
+	// it per encoder, not from the pipeline state (Rust wgpu-hal metal:
+	// RenderPipeline.depth_clip_mode).
+	depthClipMode MTLDepthClipMode
 	icbCompatible bool
 
 	// primitiveType is the MTLPrimitiveType every draw with this pipeline
