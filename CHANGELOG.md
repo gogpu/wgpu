@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Metal: release the present command buffer after commit.** `Queue.Present` created its empty present command
+  buffer with `newBudgetedCommandBuffer`, which retains it past the scoped autorelease pool drain, and never
+  released that reference — one `MTLCommandBuffer` leaked per presented frame. It is now released after commit
+  (after `waitUntilScheduled` and `present` on the transaction path), as the staging writes and `WaitIdle`
+  already do. Reported in #460 by @Inmovilizame.
+
 ## [0.35.10] - 2026-12-15
 
 ### Changed
