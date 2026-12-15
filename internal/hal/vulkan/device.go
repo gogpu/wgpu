@@ -6,7 +6,9 @@
 package vulkan
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"sync"
 	"time"
@@ -514,14 +516,16 @@ func (d *Device) MapBuffer(buffer hal.Buffer, offset, size uint64) (hal.BufferMa
 	}
 
 	// Diagnostic logging for debugging mapped pointer issues (BUG-VK-009 Fix 6).
-	hal.Logger().Debug("vulkan: MapBuffer",
-		"basePtr", fmt.Sprintf("%#x", buf.memory.MappedPtr),
-		"offset", offset,
-		"size", size,
-		"blockOffset", buf.memory.Offset,
-		"blockSize", buf.memory.Size,
-		"isCoherent", buf.memory.IsCoherent,
-	)
+	if log := hal.Logger(); log.Enabled(context.Background(), slog.LevelDebug) {
+		log.Debug("vulkan: MapBuffer",
+			"basePtr", fmt.Sprintf("%#x", buf.memory.MappedPtr),
+			"offset", offset,
+			"size", size,
+			"blockOffset", buf.memory.Offset,
+			"blockSize", buf.memory.Size,
+			"isCoherent", buf.memory.IsCoherent,
+		)
+	}
 
 	// Invalidate host caches so CPU reads see GPU writes. Only needed for
 	// non-coherent memory on MAP_READ. Coherent memory is automatically

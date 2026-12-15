@@ -120,8 +120,29 @@ func (r *relaySemaphores) destroy(cmds *vk.Commands, device vk.Device) {
 	}
 }
 
+// submitScratch belongs to one queue under q.mu. Three swapchains, the
+// relay and a timeline signal fit inline. Larger submits use append's
+// normal growth and matching dynamically sized timeline value arrays.
+type submitScratch struct {
+	waits        [4]vk.Semaphore
+	stages       [4]vk.PipelineStageFlags
+	signals      [5]vk.Semaphore
+	waitValues   [4]uint64
+	signalValues [5]uint64
+	timeline     vk.TimelineSemaphoreSubmitInfo
+	info         vk.SubmitInfo
+}
+
+// reset drops pointers into the command buffer pool and overflow slices
+// as soon as the submit call returns, including on errors.
+func (s *submitScratch) reset() {
+	s.info = vk.SubmitInfo{}
+	s.timeline = vk.TimelineSemaphoreSubmitInfo{}
+}
+
 // Queue implements hal.Queue for Vulkan.
 type Queue struct {
+	scratch     submitScratch
 	handle      vk.Queue
 	device      *Device
 	familyIndex uint32
@@ -206,35 +227,44 @@ func (q *Queue) advanceRelay(swapchains []*Swapchain) (wait, signal vk.Semaphore
 	return 0, 0, err
 }
 
+// addTimeline appends the single timeline signal. The binary semaphore
+// values are zero. A previous submit may have placed its timeline value
+// in what is now a binary slot.
+func (s *submitScratch) addTimeline(signals []vk.Semaphore, semaphore vk.Semaphore, value uint64) {
+	signals = append(signals, semaphore)
+	s.info.SignalSemaphoreCount = uint32(len(signals))
+	s.info.PSignalSemaphores = &signals[0]
+	values := s.signalValues[:]
+	if len(signals) > len(values) {
+		values = make([]uint64, len(signals))
+	} else {
+		clear(values[:len(signals)-1])
+	}
+	values[len(signals)-1] = value
+	s.timeline = vk.TimelineSemaphoreSubmitInfo{
+		SType:                     vk.StructureTypeTimelineSemaphoreSubmitInfo,
+		SignalSemaphoreValueCount: s.info.SignalSemaphoreCount,
+		PSignalSemaphoreValues:    &values[0],
+	}
+	if n := s.info.WaitSemaphoreCount; n > 0 {
+		// Only binary semaphores are waited on. These values stay zero.
+		waits := s.waitValues[:]
+		if n > uint32(len(waits)) {
+			waits = make([]uint64, n)
+		}
+		s.timeline.WaitSemaphoreValueCount = n
+		s.timeline.PWaitSemaphoreValues = &waits[0]
+	}
+	s.info.PNext = (*uintptr)(unsafe.Pointer(&s.timeline))
+}
+
 func (q *Queue) submitTimeline(
-	submitInfo *vk.SubmitInfo,
 	signalSems []vk.Semaphore,
 	swapchains []*Swapchain,
 	signalValue uint64,
 ) (uint64, error) {
-	signalSems = append(signalSems, q.device.timelineFence.timelineSemaphore)
-	signalCount := uint32(len(signalSems))
-	submitInfo.SignalSemaphoreCount = signalCount
-	submitInfo.PSignalSemaphores = &signalSems[0]
-
-	// Binary semaphores get value 0 (ignored); the timeline semaphore, always
-	// last, gets signalValue.
-	waitCount := submitInfo.WaitSemaphoreCount
-	waitValues := make([]uint64, waitCount)
-	signalValues := make([]uint64, signalCount)
-	signalValues[signalCount-1] = signalValue
-	timelineSubmitInfo := vk.TimelineSemaphoreSubmitInfo{
-		SType: vk.StructureTypeTimelineSemaphoreSubmitInfo,
-	}
-	if waitCount > 0 {
-		timelineSubmitInfo.WaitSemaphoreValueCount = waitCount
-		timelineSubmitInfo.PWaitSemaphoreValues = &waitValues[0]
-	}
-	timelineSubmitInfo.SignalSemaphoreValueCount = signalCount
-	timelineSubmitInfo.PSignalSemaphoreValues = &signalValues[0]
-	submitInfo.PNext = (*uintptr)(unsafe.Pointer(&timelineSubmitInfo))
-
-	result := vkQueueSubmit(q, 1, submitInfo, vk.Fence(0))
+	q.scratch.addTimeline(signalSems, q.device.timelineFence.timelineSemaphore, signalValue)
+	result := vkQueueSubmit(q, 1, &q.scratch.info, vk.Fence(0))
 	if result != vk.Success {
 		err := mapVulkanResult("vkQueueSubmit", result)
 		markSwapchainsBroken(swapchains, err)
@@ -291,15 +321,10 @@ func (q *Queue) submitLocked(vkCmdBuffers []vk.CommandBuffer, swapchains []*Swap
 	// semaphore per swapchain, the relay, and the timeline semaphore that
 	// submitTimeline adds. The backing arrays hold a frame of up to three
 	// windows without allocating.
-	var (
-		waitBacking     [4]vk.Semaphore
-		stageBacking    [4]vk.PipelineStageFlags
-		signalBacking   [5]vk.Semaphore
-		consumedBacking [3]*Swapchain
-	)
-	waitSems := waitBacking[:0]
-	waitStages := stageBacking[:0]
-	signalSems := signalBacking[:0]
+	var consumedBacking [3]*Swapchain
+	waitSems := q.scratch.waits[:0]
+	waitStages := q.scratch.stages[:0]
+	signalSems := q.scratch.signals[:0]
 	consumed := consumedBacking[:0]
 
 	// ADR-058: Acquire wait and present signal are now SEPARATE concerns.
@@ -363,7 +388,9 @@ func (q *Queue) submitLocked(vkCmdBuffers []vk.CommandBuffer, swapchains []*Swap
 		signalSems = append(signalSems, relaySignal)
 	}
 
-	submitInfo := vk.SubmitInfo{
+	submitInfo := &q.scratch.info
+	defer q.scratch.reset()
+	*submitInfo = vk.SubmitInfo{
 		SType:              vk.StructureTypeSubmitInfo,
 		CommandBufferCount: uint32(len(vkCmdBuffers)),
 		PCommandBuffers:    &vkCmdBuffers[0],
@@ -387,7 +414,7 @@ func (q *Queue) submitLocked(vkCmdBuffers []vk.CommandBuffer, swapchains []*Swap
 	}
 
 	if q.device.timelineFence.isTimeline {
-		return q.submitTimeline(&submitInfo, signalSems, swapchains, signalValue)
+		return q.submitTimeline(signalSems, swapchains, signalValue)
 	}
 
 	// Binary path (VK-IMPL-003): Get a fence from the pool to track this submission.
@@ -403,7 +430,7 @@ func (q *Queue) submitLocked(vkCmdBuffers []vk.CommandBuffer, swapchains []*Swap
 	}
 
 	// Single vkQueueSubmit with pool fence — no more double submit.
-	result := vkQueueSubmit(q, 1, &submitInfo, poolFence)
+	result := vkQueueSubmit(q, 1, submitInfo, poolFence)
 	if result != vk.Success {
 		err := mapVulkanResult("vkQueueSubmit", result)
 		markSwapchainsBroken(swapchains, err)
