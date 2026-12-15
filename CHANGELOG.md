@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.11] - 2026-12-15
+
+### Fixed
+
+- **Metal: release the present command buffer after commit.** `Queue.Present` created its empty present command
+  buffer with `newBudgetedCommandBuffer`, which retains it past the scoped autorelease pool drain, and never
+  released that reference — one `MTLCommandBuffer` leaked per presented frame. It is now released after commit
+  (after `waitUntilScheduled` and `present` on the transaction path), as the staging writes and `WaitIdle`
+  already do. Reported in #460 by @Inmovilizame.
+- **Software: run the fragment shader of vertex-buffer draws and fill missing vertex components** (#517, by
+  @samyfodil). A pipeline whose vertex shader writes no `@location` output never ran its fragment shader — the
+  draw took its colour from the first uniform buffer or white; it now runs per pixel when the shader reads any
+  per-fragment input and once for the draw when it reads none, as the no-vertex-buffer path does. A vertex input
+  wider than its attribute's format took 0 for the missing components instead of WebGPU's `(0, 0, 0, 1)`: a
+  `vec4<f32>` position fed by a `Float32x2` attribute had `w = 0` and the primitive was lost.
+
+## [0.35.10] - 2026-12-15
+
+### Changed
+
+- **Dependency: gpucontext v0.32.3** (dependency update, PATCH). Adds `KeyEvent.LayoutText` and changes
+  `EventSource.OnKeyPress`/`OnKeyRelease` to take `KeyEvent` (breaking, pre-1.0); wgpu uses neither `KeyEvent` nor
+  `EventSource`, and the module's gputypes requirement rises to v0.9.3, already the version wgpu pins. No
+  public-surface change and no go-line change.
+
+### Fixed
+
+- **Metal: upload `_buffer_sizes` only for an entry point that reads it** (#484, by @cssbruno). The sizes list was
+  built from the whole module's runtime-sized arrays for every entry point of a stage, while naga declares the
+  `_buffer_sizes` argument only on an entry point that uses one. An entry point that uses no runtime-sized array now
+  carries no sizes bindings and reads no sizes upload; one that uses any keeps the module-wide list, as naga numbers
+  the fields over the module. The `RequiresSizesBuffer` check still reads the module-wide list, so a module that
+  needs sizes with no slot is still refused.
+
 ## [0.35.9] - 2026-12-14
 
 ### Fixed
