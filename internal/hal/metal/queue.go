@@ -532,6 +532,13 @@ func (q *Queue) Present(surface hal.Surface, texture hal.SurfaceTexture, _ []ima
 		hal.Logger().Debug("metal: presentDrawable committed")
 	}
 
+	// Release our reference to the present command buffer. newBudgetedCommandBuffer
+	// retained it past the scoped autorelease pool drain, and Metal keeps a
+	// committed buffer alive until the GPU finishes it — the same contract as the
+	// staging writes and WaitIdle. Without this, one MTLCommandBuffer leaked per
+	// presented frame (issue #460).
+	Release(cmdBuffer)
+
 	// Present consumes the surface texture: release both retains taken in
 	// AcquireTexture. The MTLTexture retain is balanced here (not in
 	// DestroyTexture, which skips isExternal textures) — leaking it pins the
