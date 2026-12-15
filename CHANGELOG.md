@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Dependency: gpucontext v0.32.3** (dependency update, PATCH). Adds `KeyEvent.LayoutText` and changes
+  `EventSource.OnKeyPress`/`OnKeyRelease` to take `KeyEvent` (breaking, pre-1.0); wgpu uses neither `KeyEvent` nor
+  `EventSource`, and the module's gputypes requirement rises to v0.9.3, already the version wgpu pins. No
+  public-surface change and no go-line change.
+
 ### Fixed
 
 - **Metal: upload `_buffer_sizes` only for an entry point that reads it** (#484, by @cssbruno). The sizes list was
