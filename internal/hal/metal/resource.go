@@ -274,9 +274,9 @@ type RenderPipeline struct {
 
 	// vertexSizes and fragmentSizes list, per stage, the bindings whose byte
 	// size naga's `_buffer_sizes` argument holds, in naga's field order. A
-	// stage without a runtime-sized array has none. vertexSizesSlot and
-	// fragmentSizesSlot are the buffer slots each stage was compiled with
-	// (mslmap.StageLayout.SizesSlot).
+	// stage whose entry point uses no runtime-sized array has none.
+	// vertexSizesSlot and fragmentSizesSlot are the buffer slots each stage
+	// was compiled with (mslmap.StageLayout.SizesSlot).
 	vertexSizes       []ir.ResourceBinding
 	fragmentSizes     []ir.ResourceBinding
 	vertexSizesSlot   int
@@ -303,7 +303,7 @@ type ComputePipeline struct {
 	workgroupSize MTLSize         // workgroup size from shader
 
 	// sizesBindings lists the bindings whose byte size the kernel needs, in the
-	// field order that naga uses. It is empty if the kernel has no
+	// field order that naga uses. It is empty if the kernel uses no
 	// runtime-sized array. sizesSlot is the buffer slot that the MSL was
 	// compiled with (mslmap.StageLayout.SizesSlot).
 	sizesBindings []ir.ResourceBinding
