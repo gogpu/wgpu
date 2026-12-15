@@ -6,6 +6,7 @@
 package gles
 
 import (
+	"bytes"
 	"testing"
 	"unsafe"
 
@@ -18,9 +19,49 @@ import (
 // only the destination's CPU shadow, so the buffer-to-buffer copy, which reads
 // the GL buffer, copied zeros.
 func TestESTextureCopyReachesGLBuffer(t *testing.T) {
-	_, dev, queue := openForcedESDevice(t)
+	c := newTextureCopy(t)
+	out := c.copy(t, nil)
+	if got := string(out[:8]) + string(out[256:264]); got != string(c.texels) {
+		t.Fatalf("rows % x / % x, want % x", out[:8], out[256:264], c.texels)
+	}
+}
 
-	tex, err := dev.CreateTexture(&hal.TextureDescriptor{
+// TestESTextureCopyKeepsRowPadding writes the padding after the first row of
+// a texture copied into a buffer, then copies the texture again. The copy
+// writes the texel blocks only (WebGPU's copyTextureToBuffer), so the padding
+// keeps what was written into it.
+func TestESTextureCopyKeepsRowPadding(t *testing.T) {
+	c := newTextureCopy(t)
+	c.copy(t, nil)
+	pad := []byte{0xaa, 0xbb, 0xcc, 0xdd}
+	out := c.copy(t, func() {
+		if err := c.queue.WriteBuffer(c.mid, 8, pad); err != nil {
+			t.Fatalf("WriteBuffer: %v", err)
+		}
+	})
+	if got := string(out[:8]) + string(out[256:264]); got != string(c.texels) {
+		t.Fatalf("rows % x / % x, want % x", out[:8], out[256:264], c.texels)
+	}
+	if !bytes.Equal(out[8:12], pad) {
+		t.Fatalf("padding % x, want % x", out[8:12], pad)
+	}
+}
+
+// A textureCopy is a 2×2 RGBA8 texture, a 512-byte buffer it is copied into
+// with rows 256 bytes apart, and a mappable buffer that buffer is copied into.
+type textureCopy struct {
+	dev          hal.Device
+	queue        hal.Queue
+	tex          hal.Texture
+	mid, staging hal.Buffer
+	texels       []byte
+}
+
+func newTextureCopy(t *testing.T) *textureCopy {
+	_, dev, queue := openForcedESDevice(t)
+	c := &textureCopy{dev: dev, queue: queue, texels: []byte{10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160}}
+	var err error
+	c.tex, err = dev.CreateTexture(&hal.TextureDescriptor{
 		Label: "src", Size: hal.Extent3D{Width: 2, Height: 2, DepthOrArrayLayers: 1},
 		MipLevelCount: 1, SampleCount: 1, Dimension: gputypes.TextureDimension2D,
 		Format: gputypes.TextureFormatRGBA8Unorm,
@@ -29,56 +70,61 @@ func TestESTextureCopyReachesGLBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTexture: %v", err)
 	}
-	t.Cleanup(func() { dev.DestroyTexture(tex) })
-	texels := []byte{10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160}
-	if err := queue.WriteTexture(&hal.ImageCopyTexture{Texture: tex, Aspect: gputypes.TextureAspectAll}, texels,
+	t.Cleanup(func() { dev.DestroyTexture(c.tex) })
+	if err := queue.WriteTexture(&hal.ImageCopyTexture{Texture: c.tex, Aspect: gputypes.TextureAspectAll}, c.texels,
 		&hal.ImageDataLayout{BytesPerRow: 8, RowsPerImage: 2}, &hal.Extent3D{Width: 2, Height: 2, DepthOrArrayLayers: 1}); err != nil {
 		t.Fatalf("WriteTexture: %v", err)
 	}
-	mid, err := dev.CreateBuffer(&hal.BufferDescriptor{Label: "mid", Size: 512, Usage: gputypes.BufferUsageCopySrc | gputypes.BufferUsageCopyDst})
+	c.mid, err = dev.CreateBuffer(&hal.BufferDescriptor{Label: "mid", Size: 512, Usage: gputypes.BufferUsageCopySrc | gputypes.BufferUsageCopyDst})
 	if err != nil {
 		t.Fatalf("CreateBuffer: %v", err)
 	}
-	t.Cleanup(func() { dev.DestroyBuffer(mid) })
-	staging, err := dev.CreateBuffer(&hal.BufferDescriptor{Label: "staging", Size: 512, Usage: gputypes.BufferUsageCopyDst | gputypes.BufferUsageMapRead})
+	t.Cleanup(func() { dev.DestroyBuffer(c.mid) })
+	c.staging, err = dev.CreateBuffer(&hal.BufferDescriptor{Label: "staging", Size: 512, Usage: gputypes.BufferUsageCopyDst | gputypes.BufferUsageMapRead})
 	if err != nil {
 		t.Fatalf("CreateBuffer: %v", err)
 	}
-	t.Cleanup(func() { dev.DestroyBuffer(staging) })
+	t.Cleanup(func() { dev.DestroyBuffer(c.staging) })
+	return c
+}
 
-	enc, err := dev.CreateCommandEncoder(&hal.CommandEncoderDescriptor{Label: "copy"})
+// copy runs before, if not nil, then copies the texture into mid and mid into
+// staging, and gives staging's bytes.
+func (c *textureCopy) copy(t *testing.T, before func()) []byte {
+	if before != nil {
+		before()
+	}
+	enc, err := c.dev.CreateCommandEncoder(&hal.CommandEncoderDescriptor{Label: "copy"})
 	if err != nil {
 		t.Fatalf("CreateCommandEncoder: %v", err)
 	}
 	if err := enc.BeginEncoding("copy"); err != nil {
 		t.Fatalf("BeginEncoding: %v", err)
 	}
-	enc.CopyTextureToBuffer(tex, mid, []hal.BufferTextureCopy{{
-		TextureBase:  hal.ImageCopyTexture{Texture: tex, Aspect: gputypes.TextureAspectAll},
+	enc.CopyTextureToBuffer(c.tex, c.mid, []hal.BufferTextureCopy{{
+		TextureBase:  hal.ImageCopyTexture{Texture: c.tex, Aspect: gputypes.TextureAspectAll},
 		BufferLayout: hal.ImageDataLayout{BytesPerRow: 256, RowsPerImage: 2},
 		Size:         hal.Extent3D{Width: 2, Height: 2, DepthOrArrayLayers: 1},
 	}})
-	enc.CopyBufferToBuffer(mid, staging, []hal.BufferCopy{{Size: 512}})
+	enc.CopyBufferToBuffer(c.mid, c.staging, []hal.BufferCopy{{Size: 512}})
 	cmd, err := enc.EndEncoding()
 	if err != nil {
 		t.Fatalf("EndEncoding: %v", err)
 	}
-	if _, err := queue.Submit([]hal.CommandBuffer{cmd}); err != nil {
+	if _, err := c.queue.Submit([]hal.CommandBuffer{cmd}); err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
-	if err := dev.WaitIdle(); err != nil {
+	if err := c.dev.WaitIdle(); err != nil {
 		t.Fatalf("WaitIdle: %v", err)
 	}
-	m, err := dev.MapBuffer(staging, 0, 512)
+	m, err := c.dev.MapBuffer(c.staging, 0, 512)
 	if err != nil {
 		t.Fatalf("MapBuffer: %v", err)
 	}
 	out := make([]byte, 512)
 	copy(out, unsafe.Slice((*byte)(m.Ptr), len(out)))
-	if err := dev.UnmapBuffer(staging); err != nil {
+	if err := c.dev.UnmapBuffer(c.staging); err != nil {
 		t.Fatalf("UnmapBuffer: %v", err)
 	}
-	if got := string(out[:8]) + string(out[256:264]); got != string(texels) {
-		t.Fatalf("rows % x / % x, want % x", out[:8], out[256:264], texels)
-	}
+	return out
 }
