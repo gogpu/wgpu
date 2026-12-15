@@ -433,19 +433,21 @@ func (r *RenderPassEncoder) executeVertexDraw(target *Texture, w, h int, vertexC
 		}
 	}
 
-	switch {
-	case hasAttrs:
-		// Try per-pixel fragment shader first; fall back to direct attribute interpolation.
-		if fragFunc, mayDiscard := r.buildFragmentShaderFunc(); fragFunc != nil {
-			pipe.DrawTrianglesWithFragmentShader(triangles, fragFunc, mayDiscard)
-		} else {
-			pipe.DrawTrianglesInterpolated(triangles)
+	// As in executeShaderDraw: a fragment shader that reads any per-fragment
+	// input runs per pixel, one that reads none once for the draw, whether or
+	// not the vertex shader writes @location outputs. Only a pipeline without
+	// a fragment shader takes its color from the vertices or a uniform.
+	switch fragFunc, mayDiscard := r.buildFragmentShaderFunc(); {
+	case fragFunc != nil:
+		pipe.DrawTrianglesWithFragmentShader(triangles, fragFunc, mayDiscard)
+	case r.pipeline.fragment != nil:
+		if color, discard := r.executeSPIRVFragment(); !discard {
+			pipe.DrawTriangles(triangles, color)
 		}
-	case r.hasVertexColors(layouts):
+	case hasAttrs, r.hasVertexColors(layouts):
 		pipe.DrawTrianglesInterpolated(triangles)
 	default:
-		color := r.resolveFragmentColor()
-		pipe.DrawTriangles(triangles, color)
+		pipe.DrawTriangles(triangles, r.resolveFragmentColor())
 	}
 }
 
