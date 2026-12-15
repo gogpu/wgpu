@@ -2270,10 +2270,32 @@ func (c *CopyTextureToBufferCommand) Execute(ctx *gl.Context) {
 			dstStart := base + row*stride
 			copy(c.dstBuffer.data[dstStart:dstStart+uint64(rowBytes)], tmpBuf[srcStart:srcStart+uint64(rowBytes)])
 		}
+		c.writeRows(ctx, base, tmpBuf, uint64(rowBytes), stride, uint64(height))
 	}
 
 	// Restore the previous FBO binding.
 	ctx.BindFramebuffer(gl.FRAMEBUFFER, uint32(prevFBO))
+}
+
+// writeRows writes the rows of tmp, height rows rowBytes long, into the GL
+// buffer as well, from offset base on, stride apart: a copy, vertex fetch or
+// shader that reads the buffer on the GPU reads it, not the shadow. Only the
+// rows go in, as copyTextureToBuffer leaves the padding between them as it
+// was, and the shadow does not see later writes into it. Rows with no padding
+// between them go in one write.
+func (c *CopyTextureToBufferCommand) writeRows(ctx *gl.Context, base uint64, tmp []byte, rowBytes, stride, height uint64) {
+	if c.dstBuffer.id == 0 {
+		return
+	}
+	ctx.BindBuffer(gl.COPY_WRITE_BUFFER, c.dstBuffer.id)
+	if stride == rowBytes {
+		ctx.BufferSubData(gl.COPY_WRITE_BUFFER, int(base), int(rowBytes*height), unsafe.Pointer(&tmp[0]))
+	} else {
+		for row := uint64(0); row < height; row++ {
+			ctx.BufferSubData(gl.COPY_WRITE_BUFFER, int(base+row*stride), int(rowBytes), unsafe.Pointer(&tmp[row*rowBytes]))
+		}
+	}
+	ctx.BindBuffer(gl.COPY_WRITE_BUFFER, 0)
 }
 
 // bindSourceFBO binds the source texture's FBO, created lazily, with the

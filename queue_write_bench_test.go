@@ -19,6 +19,10 @@ import (
 //	WriteBuffer:  0 allocs/op, 0 B/op
 //	WriteTexture: 3 allocs/op, 80 B/op
 //
+// WriteTexture has since dropped to 0 allocs/op, 0 B/op: the queue converts
+// the write into HAL descriptors it keeps under its lock instead of three new
+// heap objects per call. The guard is now 0/0.
+//
 // The move to internal/queue must not add an allocation to the public boundary
 // conversion (the internal descriptor mirrors are small structs; they must not
 // escape to the heap). Re-run with the same benchtime and compare: any delta is
