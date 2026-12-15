@@ -1572,4 +1572,20 @@ func TestPendingWrites_HostWriteKeepsQueueOrder(t *testing.T) {
 	if q.writeTextureCalls != 1 {
 		t.Fatalf("copy in the belt: %d direct writes, want 1", q.writeTextureCalls)
 	}
+
+	// Once the belt's copies are submitted and the GPU has completed them,
+	// the write goes straight to the texture again.
+	cmdBuf, encoder, dstTextures, dstRefs, err := pw.Flush()
+	if err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	subIdx, err = q.Submit([]hal.CommandBuffer{cmdBuf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw.RecordSubmission(subIdx, q.PollCompleted(), cmdBuf, encoder, dstTextures, dstRefs)
+	write()
+	if q.writeTextureCalls != 2 || pw.isRecording {
+		t.Fatalf("idle again: %d direct writes, recording %v; want 2, false", q.writeTextureCalls, pw.isRecording)
+	}
 }
