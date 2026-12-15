@@ -652,8 +652,8 @@ type compiledLibrary struct {
 	library         ID // id<MTLLibrary>; the caller must release it
 	entrypointNames map[string]string
 	// sizesBindings lists the bindings whose byte size the kernel needs, in
-	// the field order that naga uses. It is empty if the shader has no
-	// runtime-sized array.
+	// the field order that naga uses. It is empty if the entry point uses no
+	// runtime-sized array, even when another one of the module does.
 	sizesBindings []ir.ResourceBinding
 	// sizesSlot is the buffer slot that the `_buffer_sizes` argument was
 	// compiled with. It has a meaning only if sizesBindings is not empty.
@@ -705,13 +705,22 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	}
 
 	stageLayout := layout.stage(pipelineStage(spec.stage))
+	// runtimeArrays is false when the module has no runtime-sized array, for
+	// the check against naga's RequiresSizesBuffer below.
+	runtimeArrays := false
 	if stageLayout.SizesSlot >= 0 {
 		bindings, err := mslmap.RuntimeArrayBindings(stage.IR)
 		if err != nil {
 			return nil, fmt.Errorf("metal: %w", err)
 		}
-		out.sizesBindings = bindings
-		out.sizesSlot = stageLayout.SizesSlot
+		runtimeArrays = len(bindings) > 0
+		// The list is the whole module's, as naga numbers the fields, but an
+		// entry point that uses none of them has no `_buffer_sizes` argument
+		// and needs no upload (#484).
+		if mslmap.EntryPointUsesRuntimeArray(stage.IR, stage.Info, spec.stage, spec.entryPoint) {
+			out.sizesBindings = bindings
+			out.sizesSlot = stageLayout.SizesSlot
+		}
 	}
 	options := stageLayout.Options(spec.stage, spec.entryPoint)
 	// naga writes for this version and refuses features of newer ones;
@@ -730,7 +739,7 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	// runtime array without a slot is refused by naga itself, which then
 	// finds no binding for the array or its sizes buffer. The check stands
 	// only where a slot was reserved, as it did before per-stage layouts.
-	if info.RequiresSizesBuffer && stageLayout.SizesSlot >= 0 && len(out.sizesBindings) == 0 {
+	if info.RequiresSizesBuffer && stageLayout.SizesSlot >= 0 && !runtimeArrays {
 		return nil, fmt.Errorf("metal: shader requires a buffer sizes argument but no runtime-sized array binding was found")
 	}
 	out.entrypointNames = info.EntryPointNames
