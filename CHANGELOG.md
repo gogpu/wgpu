@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.35.11] - 2026-12-15
 
 ### Fixed
 
@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   released that reference — one `MTLCommandBuffer` leaked per presented frame. It is now released after commit
   (after `waitUntilScheduled` and `present` on the transaction path), as the staging writes and `WaitIdle`
   already do. Reported in #460 by @Inmovilizame.
+- **Software: run the fragment shader of vertex-buffer draws and fill missing vertex components** (#517, by
+  @samyfodil). A pipeline whose vertex shader writes no `@location` output never ran its fragment shader — the
+  draw took its colour from the first uniform buffer or white; it now runs per pixel when the shader reads any
+  per-fragment input and once for the draw when it reads none, as the no-vertex-buffer path does. A vertex input
+  wider than its attribute's format took 0 for the missing components instead of WebGPU's `(0, 0, 0, 1)`: a
+  `vec4<f32>` position fed by a `Float32x2` attribute had `w = 0` and the primitive was lost.
 
 ## [0.35.10] - 2026-12-15
 
