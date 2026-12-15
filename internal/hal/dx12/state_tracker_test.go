@@ -548,19 +548,49 @@ func equalTextureTextureCopyPlans(got, want []textureTextureCopyPlan) bool {
 	return true
 }
 
+func TestCommandStateSummarySurvivesReset(t *testing.T) {
+	tracker := newCommandStateTracker()
+	common, read, write := d3d12.D3D12_RESOURCE_STATE_COMMON, d3d12.D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, d3d12.D3D12_RESOURCE_STATE_COPY_DEST
+	for _, layer := range []uint32{4, 0, 2} {
+		tracker.transition("a", layer, common, write)
+		tracker.transition("a", layer, write, read)
+	}
+	tracker.transition("b", 0, read, write)
+	snapshot := tracker.summary()
+	tracker.reset()
+	if tracker.summary() != nil || tracker.currentState("a", 2, common) != common {
+		t.Fatal("previous states survived reset")
+	}
+	tracker.transition("a", 4, read, write)
+	if len(snapshot) != 2 || snapshot[0].resource != "a" || snapshot[1].resource != "b" || len(snapshot[0].states) != 3 {
+		t.Fatalf("invalid snapshot: %+v", snapshot)
+	}
+	for i, layer := range []uint32{0, 2, 4} {
+		want := subresourceState{subresource: layer, initial: common, current: read}
+		if got := snapshot[0].states[i]; got != want {
+			t.Fatalf("state %d = %+v, want %+v", i, got, want)
+		}
+	}
+	if cap(snapshot[0].states) != len(snapshot[0].states) {
+		t.Fatal("appending to a row could overwrite the next resource's snapshot")
+	}
+}
+
 func TestSubmissionPlannerReconcilesActualOrderWithoutMutatingInput(t *testing.T) {
-	const resource = "texture"
+	resource := &Texture{currentState: d3d12.D3D12_RESOURCE_STATE_COPY_SOURCE}
 	common := d3d12.D3D12_RESOURCE_STATE_COMMON
 	read := d3d12.D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
 	write := d3d12.D3D12_RESOURCE_STATE_COPY_DEST
 
 	first := commandStateSummary{commandIndex: 0, resource: resource, states: []subresourceState{{subresource: 0, initial: common, current: read}}}
 	second := commandStateSummary{commandIndex: 1, resource: resource, states: []subresourceState{{subresource: 0, initial: common, current: write}}}
-	scheduled := map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES{resource: {0: common}}
 
-	preambles, final := planSubmissionState(scheduled, []commandStateSummary{first, second})
-	if len(preambles) != 2 || len(preambles[0]) != 0 || len(preambles[1]) != 1 {
-		t.Fatalf("preambles = %#v, want [none, one transition]", preambles)
+	preambles, final := planSubmissionState([]commandStateSummary{first, second})
+	if len(preambles) != 2 || len(preambles[0]) != 1 || len(preambles[1]) != 1 {
+		t.Fatalf("preambles = %#v, want one transition per list", preambles)
+	}
+	if got := preambles[0][0]; got.before != d3d12.D3D12_RESOURCE_STATE_COPY_SOURCE || got.after != common {
+		t.Fatalf("first preamble = %#v, want COPY_SOURCE -> COMMON", got)
 	}
 	transition := preambles[1][0]
 	if transition.before != read || transition.after != common {
@@ -569,8 +599,8 @@ func TestSubmissionPlannerReconcilesActualOrderWithoutMutatingInput(t *testing.T
 	if got := final[resource][0]; got != write {
 		t.Fatalf("final scheduled state = %d, want COPY_DEST", got)
 	}
-	if got := scheduled[resource][0]; got != common {
-		t.Fatalf("input scheduled state mutated to %d, want COMMON", got)
+	if got := resource.scheduledStateSnapshot(0); got != d3d12.D3D12_RESOURCE_STATE_COPY_SOURCE {
+		t.Fatalf("planning mutated the texture state to %d before execution", got)
 	}
 }
 
@@ -584,10 +614,7 @@ func TestSubmissionPlannerDecaysBuffersOnlyAfterExecuteBoundary(t *testing.T) {
 		{commandIndex: 1, resource: buffer, states: []subresourceState{{subresource: 0, initial: common, current: read}}},
 	}
 
-	preambles, final := planSubmissionState(
-		map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES{buffer: {0: common}},
-		commands,
-	)
+	preambles, final := planSubmissionState(commands)
 	if len(preambles) != 2 || len(preambles[0]) != 0 || len(preambles[1]) != 1 {
 		t.Fatalf("preambles = %#v, want second-list reconciliation only", preambles)
 	}
@@ -598,13 +625,31 @@ func TestSubmissionPlannerDecaysBuffersOnlyAfterExecuteBoundary(t *testing.T) {
 		t.Fatalf("post-execute buffer state = %d, want COMMON", got)
 	}
 
-	next, _ := planSubmissionState(final, []commandStateSummary{{
+	var queue Queue
+	queue.commitScheduledStates(final)
+	next, _ := planSubmissionState([]commandStateSummary{{
 		commandIndex: 0,
 		resource:     buffer,
 		states:       []subresourceState{{subresource: 0, initial: common, current: read}},
 	}})
 	if len(next) != 1 || len(next[0]) != 0 {
 		t.Fatalf("next execute preambles = %#v, want no transition from decayed COMMON", next)
+	}
+}
+
+func TestCommitScheduledStatesPreservesUntouchedSubresources(t *testing.T) {
+	read, write := d3d12.D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, d3d12.D3D12_RESOURCE_STATE_COPY_DEST
+	texture := &Texture{mipLevels: 3, currentState: read}
+	texture.commitScheduledStates(map[uint32]d3d12.D3D12_RESOURCE_STATES{1: write})
+	updates := map[uint32]d3d12.D3D12_RESOURCE_STATES{0: d3d12.D3D12_RESOURCE_STATE_COMMON}
+	allocs := testing.AllocsPerRun(100, func() { texture.commitScheduledStates(updates) })
+	if allocs != 0 {
+		t.Fatalf("updating an existing state vector allocated %v times", allocs)
+	}
+	for i, want := range []d3d12.D3D12_RESOURCE_STATES{d3d12.D3D12_RESOURCE_STATE_COMMON, write, read} {
+		if got := texture.scheduledStateSnapshot(uint32(i)); got != want {
+			t.Errorf("mip %d has state %d, want %d", i, got, want)
+		}
 	}
 }
 
@@ -626,9 +671,8 @@ func TestResourceStateSnapshotsAndCommitsAreConcurrentSafe(t *testing.T) {
 				state := states[(i+offset)%len(states)]
 				buffer.commitScheduledState(state)
 				_ = buffer.scheduledStateSnapshot()
-				texture.commitScheduledStates([]d3d12.D3D12_RESOURCE_STATES{state})
+				texture.commitScheduledStates(map[uint32]d3d12.D3D12_RESOURCE_STATES{0: state})
 				_ = texture.scheduledStateSnapshot(0)
-				_ = texture.scheduledStateSnapshotAll()
 			}
 		}(worker)
 	}
@@ -808,6 +852,31 @@ func TestPreambleBuildFailuresReleaseEveryCreatedPairOnce(t *testing.T) {
 			t.Fatalf("partial unwind releases = %v, want first pair once", ops.releases)
 		}
 	})
+}
+
+func TestPreamblePoolGrowsOnlyForCompletedBatches(t *testing.T) {
+	ops := &fakePreambleNativeOps{}
+	q := &Queue{state: &queueState{preambleOps: ops}}
+	q.trackSubmittedPreambles(1, []preambleInFlight{{testID: 1}, {testID: 2}, {testID: 3}})
+	q.trackSubmittedPreambles(2, []preambleInFlight{{testID: 4}, {testID: 5}, {testID: 6}})
+	q.releaseCompletedPreambles(1)
+	if len(q.state.preambleIdle) != 3 || len(q.state.preambleInFlight) != 3 || len(ops.releases) != 0 {
+		t.Fatal("expected to recycle only the three pairs covered by fence 1")
+	}
+	q.releaseCompletedPreambles(2)
+	if len(q.state.preambleIdle) != 6 {
+		t.Fatal("multi-pass pairs were released instead of pooled")
+	}
+	const limit = maxFramesInFlight * maxPreamblesPerFrame
+	burst := make([]preambleInFlight, limit+1)
+	for i := range burst {
+		burst[i].testID = uint64(i + 7)
+	}
+	q.trackSubmittedPreambles(3, burst)
+	q.releaseCompletedPreambles(3)
+	if len(q.state.preambleIdle) != limit || len(ops.releases) != 7 || len(q.state.preambleInFlight) != 0 {
+		t.Fatalf("burst left %d idle, %d released, %d in flight", len(q.state.preambleIdle), len(ops.releases), len(q.state.preambleInFlight))
+	}
 }
 
 func TestPreamblePoolCapsIdlePairsAndRetainsUnfencedPairs(t *testing.T) {
