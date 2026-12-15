@@ -162,6 +162,8 @@ type testCommandEncoder struct {
 	// events are "tex-barrier", "buf-barrier", "copy", "discard" and "reset"
 	// in recording order.
 	events []string
+	// textureCopies are the regions of the buffer-to-texture copies.
+	textureCopies []hal.BufferTextureCopy
 }
 
 func (e *testCommandEncoder) BeginEncoding(string) error { return nil }
@@ -194,7 +196,8 @@ func (e *testCommandEncoder) CopyBufferToBuffer(_, _ hal.Buffer, _ []hal.BufferC
 	e.events = append(e.events, "copy")
 }
 
-func (e *testCommandEncoder) CopyBufferToTexture(_ hal.Buffer, _ hal.Texture, _ []hal.BufferTextureCopy) {
+func (e *testCommandEncoder) CopyBufferToTexture(_ hal.Buffer, _ hal.Texture, regions []hal.BufferTextureCopy) {
+	e.textureCopies = append(e.textureCopies, regions...)
 	e.events = append(e.events, "copy")
 }
 
@@ -260,7 +263,7 @@ func createBatchingPW(t *testing.T) (*Writes, *testDevice, *mockBatchingQueue) {
 	dev := &testDevice{}
 	q := &mockBatchingQueue{}
 	pool := &testEncoderPool{device: dev}
-	pw := New(dev, q, pool, nil)
+	pw := New(dev, q, pool, nil, hal.Alignments{})
 	t.Cleanup(func() { pool.destroy() })
 	return pw, dev, q
 }
@@ -270,7 +273,7 @@ func createNonBatchingPW(t *testing.T) (*Writes, *testDevice, *mockNonBatchingQu
 	t.Helper()
 	dev := &testDevice{}
 	q := &mockNonBatchingQueue{}
-	pw := New(dev, q, nil, nil)
+	pw := New(dev, q, nil, nil, hal.Alignments{})
 	return pw, dev, q
 }
 
@@ -485,7 +488,7 @@ func trackedPendingWrites(t *testing.T) (*Writes, *testDevice, *core.Device) {
 	dev := &testDevice{}
 	coreDevice := core.NewDevice(dev, &core.Adapter{}, gputypes.Features(0), gputypes.DefaultLimits(), "pw-tracker")
 	pool := &testEncoderPool{device: dev}
-	pw := New(dev, &mockBatchingQueue{}, pool, coreDevice.Tracker())
+	pw := New(dev, &mockBatchingQueue{}, pool, coreDevice.Tracker(), hal.Alignments{})
 	t.Cleanup(func() {
 		pw.Destroy()
 		pool.destroy()
@@ -1365,7 +1368,7 @@ func TestPendingWrites_NewWithNonBatchingHAL(t *testing.T) {
 	dev := &testDevice{}
 	q := &mockNonBatchingQueue{}
 
-	pw := New(dev, q, nil, nil)
+	pw := New(dev, q, nil, nil, hal.Alignments{})
 	defer pw.Destroy()
 
 	if pw.usesBatching {
@@ -1381,7 +1384,7 @@ func TestPendingWrites_WriteBufferNonBatchingVerifiesData(t *testing.T) {
 	dev := &testDevice{}
 	q := &mockNonBatchingQueue{}
 
-	pw := New(dev, q, nil, nil)
+	pw := New(dev, q, nil, nil, hal.Alignments{})
 	defer pw.Destroy()
 
 	buf, err := dev.CreateBuffer(&hal.BufferDescriptor{
@@ -1427,7 +1430,7 @@ func TestPendingWrites_MaxStagingBufferSizerWiring(t *testing.T) {
 	dev := &mockStagingSizeDevice{maxStaging: 1 << 20} // 1MB
 	q := &mockBatchingQueue{}
 	pool := &testEncoderPool{}
-	pw := New(dev, q, pool, nil)
+	pw := New(dev, q, pool, nil, hal.Alignments{})
 	defer pw.Destroy()
 	defer pool.destroy()
 
@@ -1446,7 +1449,7 @@ func TestPendingWrites_MaxStagingBufferSizerDefaultWhenNotImplemented(t *testing
 	dev := &testDevice{} // testDevice does NOT implement MaxStagingBufferSizer
 	q := &mockBatchingQueue{}
 	pool := &testEncoderPool{}
-	pw := New(dev, q, pool, nil)
+	pw := New(dev, q, pool, nil, hal.Alignments{})
 	defer pw.Destroy()
 	defer pool.destroy()
 
@@ -1457,5 +1460,62 @@ func TestPendingWrites_MaxStagingBufferSizerDefaultWhenNotImplemented(t *testing
 	if pw.belt.MaxStagingBufferSize != staging.MaxOversizedSize {
 		t.Errorf("belt.MaxStagingBufferSize = %d, want default %d",
 			pw.belt.MaxStagingBufferSize, staging.MaxOversizedSize)
+	}
+}
+
+// TestPendingWrites_WriteTextureStagingAtCopyOffsetAlignment checks a texture
+// write's staging starts at the backend's BufferCopyOffset. D3D12 places a
+// copy's footprint only at a multiple of 512 bytes: after a 15x465 RGBA8
+// write, whose 256-byte rows take 119040 bytes, a 640x15 one staged right
+// after it could not be placed, and its copy was dropped.
+func TestPendingWrites_WriteTextureStagingAtCopyOffsetAlignment(t *testing.T) {
+	dev := &testDevice{}
+	pool := &testEncoderPool{device: dev}
+	t.Cleanup(func() { pool.destroy() })
+	pw := New(dev, &mockBatchingQueue{}, pool, nil, hal.Alignments{BufferCopyOffset: 512})
+	defer pw.Destroy()
+
+	for _, w := range []struct{ width, height, bytesPerRow uint32 }{{15, 465, 60}, {640, 15, 2560}, {3, 3, 12}} {
+		dst := &hal.ImageCopyTexture{Texture: &testTexture{}}
+		layout := &hal.ImageDataLayout{BytesPerRow: w.bytesPerRow, RowsPerImage: w.height}
+		size := &hal.Extent3D{Width: w.width, Height: w.height, DepthOrArrayLayers: 1}
+		if err := pw.writeTexture(dst, make([]byte, w.bytesPerRow*w.height), layout, size); err != nil {
+			t.Fatalf("%dx%d: %v", w.width, w.height, err)
+		}
+	}
+	copies := dev.encoder.textureCopies
+	if len(copies) != 3 {
+		t.Fatalf("got %d texture copies, want 3", len(copies))
+	}
+	for i, c := range copies {
+		if c.BufferLayout.Offset%512 != 0 {
+			t.Errorf("copy %d staged at %d, not a multiple of 512", i, c.BufferLayout.Offset)
+		}
+	}
+	if copies[1].BufferLayout.Offset != 119296 {
+		t.Errorf("second copy staged at %d, want 119296 (119040 padded to 512)", copies[1].BufferLayout.Offset)
+	}
+}
+
+// TestPendingWrites_WriteTextureStagingAtRowAlignment checks a backend that
+// asks for less still gets its texture staging at the 256-byte row pitch
+// alignment, after a buffer write left the belt at an 8-byte boundary.
+func TestPendingWrites_WriteTextureStagingAtRowAlignment(t *testing.T) {
+	dev := &testDevice{}
+	pool := &testEncoderPool{device: dev}
+	t.Cleanup(func() { pool.destroy() })
+	pw := New(dev, &mockBatchingQueue{}, pool, nil, hal.Alignments{BufferCopyOffset: 4})
+	defer pw.Destroy()
+
+	if err := pw.WriteBuffer(nil, &testBuffer{}, track.InvalidTrackerIndex, 0, make([]byte, 24)); err != nil {
+		t.Fatal(err)
+	}
+	dst := &hal.ImageCopyTexture{Texture: &testTexture{}}
+	layout := &hal.ImageDataLayout{BytesPerRow: 64, RowsPerImage: 2}
+	if err := pw.writeTexture(dst, make([]byte, 128), layout, &hal.Extent3D{Width: 16, Height: 2, DepthOrArrayLayers: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := dev.encoder.textureCopies[0].BufferLayout.Offset; got != 256 {
+		t.Errorf("texture staged at %d, want 256", got)
 	}
 }
