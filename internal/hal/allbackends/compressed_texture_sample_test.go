@@ -294,9 +294,9 @@ func renderCompressedView(t *testing.T, device *wgpu.Device, enc *wgpu.CommandEn
 
 // newSamplePipeline creates a render pipeline drawing a full-screen triangle
 // with the vs_main and fs_main of wgsl into an RGBA8 target.
-func newSamplePipeline(t *testing.T, device *wgpu.Device, wgsl string, bgl *wgpu.BindGroupLayout) *wgpu.RenderPipeline {
+func newSamplePipeline(t testing.TB, device *wgpu.Device, wgsl string, bgl *wgpu.BindGroupLayout) *wgpu.RenderPipeline {
 	t.Helper()
-	shader, err := device.CreateShaderModule(&wgpu.ShaderModuleDescriptor{Label: "sample-compressed", WGSL: wgsl})
+	shader, err := device.CreateShaderModule(&wgpu.ShaderModuleDescriptor{Label: "sample", WGSL: wgsl})
 	if err != nil {
 		t.Fatalf("CreateShaderModule: %v", err)
 	}
