@@ -29,6 +29,7 @@ import (
 	"github.com/gogpu/naga/backend"
 	"github.com/gogpu/naga/ir"
 	"github.com/gogpu/naga/msl"
+	"github.com/gogpu/naga/valid"
 )
 
 // maxBufferSlot is the largest slot naga can encode, because msl.BindTarget
@@ -81,6 +82,45 @@ func RuntimeArrayBindings(module *ir.Module) ([]ir.ResourceBinding, error) {
 		out = append(out, *global.Binding)
 	}
 	return out, nil
+}
+
+// EntryPointUsesRuntimeArray reports whether the entry point named name of
+// stage uses a global that holds a runtime-sized array, directly or through
+// a function it calls, by info's per-entry-point global uses.
+//
+// naga declares the `_buffer_sizes` argument only on an entry point that uses
+// such a global, but lays its fields out over the whole module
+// (RuntimeArrayBindings). An entry point that uses none never reads the
+// argument, so its sizes need no upload; one that uses any needs the whole
+// module's list, as the fields are not renumbered per entry point.
+//
+// It reports true when info does not describe module's entry points or the
+// entry point is not found: uploading sizes nobody reads costs a few bytes,
+// while missing ones leave an argument unbound.
+//
+// Reference: Rust wgpu-hal metal/device.rs load_shader reads the same
+// per-entry-point uses (ep_info) for the immutable buffer mask.
+func EntryPointUsesRuntimeArray(module *ir.Module, info valid.ModuleInfo, stage ir.ShaderStage, name string) bool {
+	if module == nil || len(info.EntryPoints) != len(module.EntryPoints) {
+		return true
+	}
+	for i := range module.EntryPoints {
+		ep := &module.EntryPoints[i]
+		if ep.Stage != stage || ep.Name != name {
+			continue
+		}
+		uses := info.EntryPoints[i].GlobalUses
+		if len(uses) != len(module.GlobalVariables) {
+			return true
+		}
+		for g := range module.GlobalVariables {
+			if uses[g] != 0 && typeNeedsArrayLength(module, module.GlobalVariables[g].Type) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // typeNeedsArrayLength reports whether the type is a runtime-sized array, or a

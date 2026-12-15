@@ -33,7 +33,7 @@ func TestPendingWritesNonBatchingOverRealHAL(t *testing.T) {
 	}
 	defer dev.DestroyBuffer(buf)
 
-	writes := pendingwrites.New(dev, q, nil, nil)
+	writes := pendingwrites.New(dev, q, nil, nil, hal.Alignments{})
 	defer writes.Destroy()
 
 	data := []byte{0xA1, 0xB2, 0xC3, 0xD4}

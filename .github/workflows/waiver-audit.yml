@@ -27,6 +27,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Never download a newer Go behind our back: the audit tool runs the toolchain
+  # setup-go installs from tools/go.mod.
+  GOTOOLCHAIN: local
+
 jobs:
   audit:
     name: Waiver audit
