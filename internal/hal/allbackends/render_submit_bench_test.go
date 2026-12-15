@@ -97,13 +97,35 @@ func TestRenderSubmitReuse(t *testing.T) {
 // Four submissions share one GPU wait. Pipeline creation, readback and window
 // presentation are excluded. Noop isolates the frontend without a GPU.
 func BenchmarkRenderSubmit(b *testing.B) {
+	benchmarkRenderBackends(b, benchmarkSampleChain)
+}
+
+// BenchmarkRenderRecord isolates three passes of command recording from
+// queue submission and GPU waits. Release discards the finished commands.
+func BenchmarkRenderRecord(b *testing.B) {
+	benchmarkRenderBackends(b, func(b *testing.B, d *wgpu.Device) {
+		c := newSampleChain(b, d)
+		b.ReportAllocs()
+		for b.Loop() {
+			enc := newEncoder(b, d)
+			c.encode(b, enc, 0, 3)
+			cmd, err := enc.Finish()
+			if err != nil {
+				b.Fatal(err)
+			}
+			cmd.Release()
+		}
+	})
+}
+
+func benchmarkRenderBackends(b *testing.B, run func(*testing.B, *wgpu.Device)) {
 	b.Run("noop", func(b *testing.B) {
 		d, _, cleanup, err := wgputest.NewNoopDevice()
 		if err != nil {
 			b.Fatal(err)
 		}
 		b.Cleanup(cleanup)
-		benchmarkSampleChain(b, d)
+		run(b, d)
 	})
 	for _, api := range []struct {
 		name backendName
@@ -134,7 +156,7 @@ func BenchmarkRenderSubmit(b *testing.B) {
 				b.Fatal(err)
 			}
 			b.Cleanup(d.Release)
-			benchmarkSampleChain(b, d)
+			run(b, d)
 		})
 	}
 }
