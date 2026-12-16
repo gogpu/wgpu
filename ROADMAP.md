@@ -19,8 +19,9 @@
 
 ---
 
-## Current State: v0.35.11
+## Current State: v0.35.12
 
+✅ **GLES texture readback reaches the GL buffer, Metal point-list draws at one pixel, goffi v0.6.10 and webgpu v0.6.2 (v0.35.12)** — GLES `CopyTextureToBuffer` now writes the copied rows into the GL buffer as well as its CPU shadow, so buffer-to-buffer copies, vertex fetches and shaders read the copied data instead of zeros (#518, by @samyfodil); Metal builds the vertex stage of a point-list pipeline with naga's `AllowAndForcePointSize`, giving points a size of 1.0 instead of whatever Metal's undefined default produces (#521, by @samyfodil); dependencies goffi v0.6.10 and webgpu v0.6.2 (PATCH, no API change).
 ✅ **Metal present command buffer released per frame, software fragment dispatch and vertex fills fixed (v0.35.11)** — Metal releases its present command buffer after commit, so one `MTLCommandBuffer` no longer leaks per presented frame (#460); the software backend runs the fragment shader of vertex-buffer draws when the vertex shader writes no `@location` output, and fills vertex input components an attribute format lacks from `(0, 0, 0, 1)` (#517, by @samyfodil).
 ✅ **Metal: sizes upload only for the entry point that reads it (v0.35.10)** — the buffer-sizes binding list was built from the whole module's runtime-sized arrays for every entry point of a stage, while naga declares the `_buffer_sizes` argument only on an entry point that uses one; an entry point that uses no runtime-sized array now carries no sizes bindings and reads no sizes upload, while one that uses any keeps the module-wide list as naga numbers the fields over the module (#484, by @cssbruno); gpucontext v0.32.3.
 ✅ **DX12 texture writes stage at the copy-offset alignment (v0.35.9)** — a `Queue.WriteTexture` in a pending-writes batch no longer gets silently dropped when its staging offset is not a multiple of 512 (`D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`): texture writes stage at `max(256, BufferCopyOffset)` through `staging.Belt.AllocateAligned`, buffer writes keep their 8-byte packing, and a failed write's rollback restores the offset with the padding (#510, by @samyfodil).
