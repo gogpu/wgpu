@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.12] - 2026-12-16
+
+### Changed
+
+- **Dependencies: goffi v0.6.10 and webgpu v0.6.2** (dependency updates, PATCH; no API change). goffi v0.6.10 aligns
+  small composite and HFA arguments per target ABI on arm64, uses no vector registers for Windows arm64 variadic
+  calls, pools by-reference struct copies on Windows amd64/arm64 (up to the 512-byte inline buffer), and keeps
+  System V amd64 refilled argument blocks in inline stack words; errno, callbacks and the Linux/Windows call slots
+  are unchanged since v0.6.9. webgpu v0.6.2 bumps its goffi requirement to v0.6.10 (the `-tags rust` build only);
+  Go floor stays 1.27.
+
+### Fixed
+
+- **GLES: CopyTextureToBuffer writes the GL buffer, not only its shadow** (#518, by @samyfodil). The readback landed
+  in the destination's CPU shadow alone: `MapBuffer` read the shadow, so copying into a mappable buffer worked, but a
+  buffer-to-buffer copy, vertex fetch or shader read the GL buffer the copy never wrote and got zeros. The copied
+  rows are now written into the GL buffer as well — per row at `base + row * stride` when `bytesPerRow` leaves
+  padding between them, one contiguous `glBufferSubData` when the stride equals the row length; the padding between
+  rows and images stays untouched.
+- **Metal: point-list pipelines draw points at one pixel** (#521, by @samyfodil). Such a pipeline drew its points at
+  a size Metal leaves undefined — nothing at all on an Apple M4, large squares elsewhere — because Metal takes a
+  point's size only from a vertex function that writes `[[point_size]]`, which WGSL cannot write. The vertex stage
+  of a point-list pipeline is now built with naga's `AllowAndForcePointSize`, which outputs 1.0, as Rust
+  wgpu-hal's Metal backend does for a pipeline of the point primitive class.
+
 ## [0.35.11] - 2026-12-15
 
 ### Fixed
