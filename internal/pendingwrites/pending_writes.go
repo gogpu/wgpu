@@ -59,6 +59,10 @@ type Writes struct {
 	// isRecording is true when encoder has had BeginEncoding called.
 	isRecording bool
 
+	// lastSubmitted is the index of the queue's last submission, which
+	// RecordSubmission gets.
+	lastSubmitted uint64
+
 	// staging holds staging buffers that must remain alive until the GPU
 	// completes the submission that references them. Moved to inflight on flush.
 	staging []hal.Buffer
@@ -317,7 +321,13 @@ func (pw *Writes) WriteTexture(
 	// Host-writable textures (Metal Shared on Apple Silicon UMA) accept direct
 	// CPU writes without staging buffers or GPU copy commands. Bypass the
 	// staging belt to avoid allocating ~width*height*4 bytes per frame.
-	if hw, ok := dst.Texture.(interface{ IsHostWritable() bool }); ok && hw.IsHostWritable() {
+	// The CPU write lands at once, so it keeps queue order only when nothing
+	// before it can still reach the texture: no copy in the belt waits for
+	// the next submit, and the GPU has completed every submission. Otherwise
+	// a clear or draw already submitted, or a copy waiting in the belt, would
+	// land after it. (PollCompleted is an atomic load on Metal.)
+	if hw, ok := dst.Texture.(interface{ IsHostWritable() bool }); ok && hw.IsHostWritable() &&
+		!pw.isRecording && pw.halQueue.PollCompleted() >= pw.lastSubmitted {
 		return pw.halQueue.WriteTexture(dst, data, layout, size)
 	}
 
@@ -735,6 +745,7 @@ func (pw *Writes) RecordSubmission(subIdx, completedIndex uint64, cmdBuf hal.Com
 			dstRefs:         dstRefs,
 		})
 	}
+	pw.lastSubmitted = subIdx
 	// The belt's finish() ran during Flush, before Submit knew the index.
 	if pw.belt != nil {
 		pw.belt.SetLastSubmissionIndex(subIdx)

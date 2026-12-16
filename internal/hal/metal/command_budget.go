@@ -126,7 +126,7 @@ type budgetedSubmit struct {
 // onLast registers the batch's completion tracking on its last command buffer,
 // and commit sends -commit to one buffer.
 type submitHooks struct {
-	onLast func(raw uintptr, subIdx uint64)
+	onLast func(raw uintptr, subIdx uint64) error
 	commit func(raw uintptr)
 }
 
@@ -134,20 +134,27 @@ type submitHooks struct {
 // tracking on the batch's last Metal command buffer, commits every buffer, and
 // returns each buffer's unit to the command budget at that instant.
 //
+// The registration comes before any commit. When it fails, runSubmit commits
+// nothing and returns the error: work the GPU may still run must not count as
+// completed. Each buffer then keeps its unit until it is destroyed, as any
+// buffer that is never committed does.
+//
 // This is the decrement the budget depends on: a unit returned here (or by
 // commandBudgetUnit.release from a drop path) frees the place for the next
 // recording. It lives outside the darwin-only files so the accounting is
 // pinned by tests that run on every platform.
-func runSubmit(batch []budgetedSubmit, hooks submitHooks, subIdx uint64) {
-	lastIdx := len(batch) - 1
+func runSubmit(batch []budgetedSubmit, hooks submitHooks, subIdx uint64) error {
+	if last := len(batch) - 1; last >= 0 && batch[last].unit != nil {
+		if err := hooks.onLast(batch[last].raw, subIdx); err != nil {
+			return err
+		}
+	}
 	for i := range batch {
 		if batch[i].unit == nil {
 			continue
 		}
-		if i == lastIdx {
-			hooks.onLast(batch[i].raw, subIdx)
-		}
 		hooks.commit(batch[i].raw)
 		batch[i].unit.release()
 	}
+	return nil
 }

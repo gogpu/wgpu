@@ -44,8 +44,10 @@ func acquireTestUnit(t *testing.T, b *commandBudget) commandBudgetUnit {
 // TestSubmitAdapterReleasesBudget drives the real Queue.Submit over the real
 // adapter: the batch is built from *CommandBuffer values holding budget units,
 // commits go to a zero handle (Objective-C calls on 0 are no-ops), and every
-// unit must come back.
+// unit must come back. The runtime is initialized so Submit can create the
+// completion block it registers before committing.
 func TestSubmitAdapterReleasesBudget(t *testing.T) {
+	testObjCRuntime(t)
 	b := newCommandBudget(2)
 	q := &Queue{device: &Device{cmdBudget: b}}
 	buffers := make([]hal.CommandBuffer, 2)
@@ -62,6 +64,57 @@ func TestSubmitAdapterReleasesBudget(t *testing.T) {
 	}
 	if got := b.Outstanding(); got != 0 {
 		t.Fatalf("Outstanding after Submit = %d, want 0", got)
+	}
+}
+
+// TestSubmitFailsWithoutCompletionTracking forces the completion block's
+// creation to fail, as it does when _NSConcreteGlobalBlock cannot be loaded.
+// Submit must fail before any commit and leave PollCompleted where it was: a
+// submission counted as completed while the GPU may still run it lets a write
+// into a host-visible texture go ahead of the work submitted before it. The
+// frame slot comes back, the index is not spent, and the buffers keep their
+// units until they are destroyed.
+func TestSubmitFailsWithoutCompletionTracking(t *testing.T) {
+	testObjCRuntime(t)
+	saved := symNSConcreteGlobalBlock
+	symNSConcreteGlobalBlock = 0
+	t.Cleanup(func() { symNSConcreteGlobalBlock = saved })
+
+	b := newCommandBudget(2)
+	d := &Device{cmdBudget: b}
+	q := &Queue{device: d, frameSemaphore: make(chan struct{}, 1)}
+	q.frameSemaphore <- struct{}{}
+	buffers := []hal.CommandBuffer{
+		&CommandBuffer{budgetUnit: acquireTestUnit(t, b)},
+		&CommandBuffer{budgetUnit: acquireTestUnit(t, b)},
+	}
+
+	if _, err := q.Submit(buffers); !errors.Is(err, errCompletionTracking) {
+		t.Fatalf("Submit error = %v, want %v", err, errCompletionTracking)
+	}
+	if got := q.PollCompleted(); got != 0 {
+		t.Fatalf("PollCompleted after the failed Submit = %d, want 0", got)
+	}
+	if got := len(q.frameSemaphore); got != 1 {
+		t.Fatalf("frame slots after the failed Submit = %d, want 1", got)
+	}
+	if got := b.Outstanding(); got != 2 {
+		t.Fatalf("Outstanding after the failed Submit = %d, want 2: a buffer was committed", got)
+	}
+	for _, cb := range buffers {
+		d.FreeCommandBuffer(cb)
+	}
+	if got := b.Outstanding(); got != 0 {
+		t.Fatalf("Outstanding after FreeCommandBuffer = %d, want 0", got)
+	}
+
+	symNSConcreteGlobalBlock = saved
+	subIdx, err := q.Submit([]hal.CommandBuffer{&CommandBuffer{budgetUnit: acquireTestUnit(t, b)}})
+	if err != nil {
+		t.Fatalf("Submit with tracking: %v", err)
+	}
+	if subIdx != 1 {
+		t.Fatalf("Submit subIdx = %d, want 1: the failed submission spent an index", subIdx)
 	}
 }
 

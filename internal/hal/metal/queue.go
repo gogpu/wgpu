@@ -6,6 +6,7 @@
 package metal
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"runtime"
@@ -62,8 +63,7 @@ func (q *Queue) Submit(commandBuffers []hal.CommandBuffer) (uint64, error) {
 		"buffers", len(commandBuffers),
 	)
 
-	q.submissionIndex++
-	subIdx := q.submissionIndex
+	subIdx := q.submissionIndex + 1
 
 	pool := NewAutoreleasePool()
 	defer pool.Drain()
@@ -84,23 +84,33 @@ func (q *Queue) Submit(commandBuffers []hal.CommandBuffer) (uint64, error) {
 	// commit instant (see commandBudget: a committed buffer stops counting as
 	// created-not-submitted here, while Apple keeps counting it until it
 	// completes).
-	runSubmit(batch, submitHooks{
-		onLast: func(raw uintptr, subIdx uint64) {
+	err := runSubmit(batch, submitHooks{
+		onLast: func(raw uintptr, subIdx uint64) error {
 			// Track actual GPU completion for PollCompleted().
 			// Uses addCompletedHandler to atomically store the submission index
 			// when the GPU finishes, matching Rust wgpu-hal Fence.completed_value.
-			q.registerSubmissionCompletionHandler(ID(raw), subIdx)
+			if err := q.registerSubmissionCompletionHandler(ID(raw), subIdx); err != nil {
+				return err
+			}
 
 			// Release frame semaphore slot for CPU-ahead throttling.
 			if q.frameSemaphore != nil {
 				q.registerFrameCompletionHandler(ID(raw))
 				hal.Logger().Debug("metal: frame completion handler registered")
 			}
+			return nil
 		},
 		commit: func(raw uintptr) {
 			_ = MsgSend(ID(raw), Sel("commit"))
 		},
 	}, subIdx)
+	if err != nil {
+		if q.frameSemaphore != nil {
+			q.frameSemaphore <- struct{}{}
+		}
+		return 0, err
+	}
+	q.submissionIndex = subIdx
 
 	// If there were no valid command buffers but we acquired a semaphore slot,
 	// release it immediately to avoid deadlock.
@@ -124,21 +134,24 @@ func (q *Queue) PollCompleted() uint64 {
 // PollCompleted(), replacing the conservative heuristic that returned
 // submissionIndex - maxFramesInFlight.
 //
-// If block creation fails, the completedIndex is updated immediately as a
-// fallback — this is conservative (reports completion too early rather than
-// too late) but prevents maintain() from never recycling resources.
-func (q *Queue) registerSubmissionCompletionHandler(cmdBuffer ID, subIdx uint64) {
+// If block creation fails, it returns errCompletionTracking and Submit fails
+// before committing anything: storing the index without the GPU's word would
+// report work as completed while it may still run, and a host-visible write
+// gated on PollCompleted would go ahead of it.
+func (q *Queue) registerSubmissionCompletionHandler(cmdBuffer ID, subIdx uint64) error {
 	blockPtr := newGPUCompletionBlock(&q.completedIndex, subIdx)
 	if blockPtr == 0 {
-		// Block creation failed — update immediately as fallback.
-		hal.Logger().Warn("metal: submission completion block creation failed, updating immediately")
-		q.completedIndex.Store(subIdx)
-		return
+		return errCompletionTracking
 	}
 
 	_ = MsgSend(cmdBuffer, Sel("addCompletedHandler:"), blockPtr)
 	hal.Logger().Debug("metal: submission completion handler registered", "subIdx", subIdx)
+	return nil
 }
+
+// errCompletionTracking is the Submit error of a submission whose completion
+// cannot be tracked.
+var errCompletionTracking = errors.New("metal: submit: cannot create the completion handler that tracks the submission")
 
 // registerFrameCompletionHandler attaches an addCompletedHandler: block to the
 // command buffer that signals frameSemaphore when the GPU finishes execution.
