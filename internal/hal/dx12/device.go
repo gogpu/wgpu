@@ -7,6 +7,7 @@ package dx12
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
@@ -2204,7 +2205,8 @@ func (d *Device) DestroyPipelineLayout(layout hal.PipelineLayout) {
 // For WGSL source, compilation is deferred to pipeline creation time when the
 // PipelineLayout (with proper naga HLSL options) is available. This matches
 // Rust wgpu-hal which compiles shaders in create_render_pipeline.
-// For pre-compiled SPIR-V, bytecode is stored directly.
+// SPIR-V is lowered to IR and compiled the same way. Other words in
+// Source.SPIRV are taken as pre-compiled bytecode and stored directly.
 func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.ShaderModule, error) {
 	if desc == nil {
 		return nil, fmt.Errorf("BUG: shader module descriptor is nil in DX12.CreateShaderModule — core validation gap")
@@ -2229,6 +2231,13 @@ func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.Shade
 			"source", "WGSL",
 			"overrides", len(irModule.IR.Overrides),
 		)
+	case shaderir.IsSPIRV(desc.Source.SPIRV):
+		irModule, err := shaderir.LowerDescriptor(desc)
+		if err != nil {
+			return nil, fmt.Errorf("dx12: %w", err)
+		}
+		module.wgslSource = spirvCacheSource(desc.Source.SPIRV)
+		module.irModule = &irModule
 	case len(desc.Source.SPIRV) > 0:
 		// Legacy: pre-compiled SPIR-V stored as single entry "main"
 		bytecode := make([]byte, len(desc.Source.SPIRV)*4)
@@ -2247,6 +2256,18 @@ func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.Shade
 		return nil, err
 	}
 	return module, nil
+}
+
+// spirvCacheSource is the shader cache source of a SPIR-V module on the DXIL
+// path, where a WGSL module's is its text: the SPIR-V bytes, after a prefix
+// no WGSL text starts with.
+func spirvCacheSource(words []uint32) string {
+	b := make([]byte, 0, 6+4*len(words))
+	b = append(b, "spirv\x00"...)
+	for _, w := range words {
+		b = binary.LittleEndian.AppendUint32(b, w)
+	}
+	return string(b)
 }
 
 // stageBytecode returns the bytecode of one pipeline stage, compiled with

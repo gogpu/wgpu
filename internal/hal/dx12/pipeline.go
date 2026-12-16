@@ -30,7 +30,7 @@ import (
 // a WGSL module never holds bytecode itself.
 // For pre-compiled SPIR-V, entryPoints is populated directly.
 type ShaderModule struct {
-	wgslSource  string            // Raw WGSL source (shader cache key of the DXIL path)
+	wgslSource  string            // Raw WGSL source, or spirvCacheSource (shader cache key of the DXIL path)
 	irModule    *shaderir.Module  // WGSL lowered to IR; nil for pre-compiled input
 	entryPoints map[string][]byte // entryName → bytecode of pre-compiled input
 	device      *Device
