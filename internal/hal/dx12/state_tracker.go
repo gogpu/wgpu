@@ -86,6 +86,7 @@ func (t *commandStateTracker) transitionWithPolicy(resource any, subresource uin
 	if !primary {
 		if rec.extra == nil {
 			rec.extra = make(map[uint32]subresourceState)
+			t.resources[resource] = rec
 		}
 		state, seen = rec.extra[subresource]
 	}
@@ -100,10 +101,12 @@ func (t *commandStateTracker) transitionWithPolicy(resource any, subresource uin
 	state.current = target
 	if primary {
 		rec.first = state
+		t.resources[resource] = rec
 	} else {
+		// The extra map is already attached to the resource. Do not copy
+		// the whole record back into the outer map for each layer.
 		rec.extra[subresource] = state
 	}
-	t.resources[resource] = rec
 	return before, explicit && before != target
 }
 
