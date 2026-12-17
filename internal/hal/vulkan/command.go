@@ -1019,8 +1019,7 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 
 	// Clear values array: one per VkAttachment (color + resolve + depth).
 	// Using a fixed-size array avoids heap allocation on this per-frame path.
-	var clearValuesArr [hal.MaxTotalAttachments]vk.ClearValue
-	clearValues := clearValuesArr[:0]
+	clearValues := rpe.clears[:0]
 
 	for i, ca := range desc.ColorAttachments {
 		if i >= hal.MaxColorAttachments {
@@ -1134,7 +1133,7 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 	rpe.framebuffer = framebuffer
 
 	// Begin render pass
-	renderPassBegin := vk.RenderPassBeginInfo{
+	rpe.begin = vk.RenderPassBeginInfo{
 		SType:       vk.StructureTypeRenderPassBeginInfo,
 		RenderPass:  renderPass,
 		Framebuffer: framebuffer,
@@ -1145,14 +1144,15 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 		ClearValueCount: uint32(len(clearValues)),
 	}
 	if len(clearValues) > 0 {
-		renderPassBegin.PClearValues = &clearValues[0]
+		rpe.begin.PClearValues = &clearValues[0]
 	}
 
 	if tw := desc.TimestampWrites; tw != nil {
 		rpe.endTimestamp = e.beginPassTimestamps(tw.QuerySet, tw.BeginningOfPassWriteIndex, tw.EndOfPassWriteIndex)
 	}
 
-	vkCmdBeginRenderPass(e.device.cmds, e.active, &renderPassBegin, vk.SubpassContentsInline)
+	vkCmdBeginRenderPass(e.device.cmds, e.active, &rpe.begin, vk.SubpassContentsInline)
+	rpe.begin.PClearValues = nil
 	runtime.KeepAlive(clearValues)
 	rpe.begun = true
 
@@ -1163,7 +1163,7 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 	viewH := max(float32(renderHeight), 1.0)
 
 	// Y-flip for WebGPU compatibility: Vulkan Y points down, WebGPU Y points up.
-	viewport := vk.Viewport{
+	rpe.viewport = vk.Viewport{
 		X:        0,
 		Y:        viewH, // Start at bottom
 		Width:    viewW,
@@ -1171,18 +1171,18 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 		MinDepth: 0.0,
 		MaxDepth: 1.0,
 	}
-	vkCmdSetViewport(e.device.cmds, e.active, 0, 1, &viewport)
+	vkCmdSetViewport(e.device.cmds, e.active, 0, 1, &rpe.viewport)
 
-	scissor := vk.Rect2D{
+	rpe.scissor = vk.Rect2D{
 		Offset: vk.Offset2D{X: 0, Y: 0},
 		Extent: vk.Extent2D{Width: max(renderWidth, 1), Height: max(renderHeight, 1)},
 	}
-	vkCmdSetScissor(e.device.cmds, e.active, 0, 1, &scissor)
+	vkCmdSetScissor(e.device.cmds, e.active, 0, 1, &rpe.scissor)
 
 	// Set default blend constants and stencil reference.
 	// All pipelines declare these as dynamic state (matching Rust wgpu),
 	// so they must be initialized before any draw call (VK-PIPE-001).
-	vkCmdSetBlendConstants(e.device.cmds, e.active, &[4]float32{0, 0, 0, 0})
+	vkCmdSetBlendConstants(e.device.cmds, e.active, &rpe.blend)
 	vkCmdSetStencilReference(e.device.cmds, e.active,
 		vk.StencilFaceFlags(vk.StencilFaceFrontAndBack), 0)
 
@@ -1249,6 +1249,13 @@ func (t passEndTimestamp) write(e *CommandEncoder) {
 
 // RenderPassEncoder implements hal.RenderPassEncoder for Vulkan.
 type RenderPassEncoder struct {
+	// These pointers are borrowed by Vulkan only for the duration of
+	// vkCmd*. Reuse the storage with the existing encoder pool.
+	clears      [hal.MaxTotalAttachments]vk.ClearValue
+	begin       vk.RenderPassBeginInfo
+	viewport    vk.Viewport
+	scissor     vk.Rect2D
+	blend       [4]float32
 	encoder     *CommandEncoder
 	desc        *hal.RenderPassDescriptor
 	pipeline    *RenderPipeline
