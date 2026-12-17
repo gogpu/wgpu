@@ -154,15 +154,9 @@ func (m *Module) ExecuteQuad(entryPoint string, ctx *ExecutionContext, q *Quad) 
 // collectOutputs stores the value of every Output variable of the entry
 // point in outputs, by variable ID.
 func (interp *interpreter) collectOutputs(outputs map[uint32]Value) {
-	m := interp.module
-	for _, varID := range interp.ep.InterfaceIDs {
-		vi, ok := m.Variables[varID]
-		if !ok {
-			continue
-		}
-		if vi.StorageClass != StorageClassOutput {
-			continue
-		}
+	e := interp.module.entry(interp.ep)
+	for i := range e.outputs {
+		varID := e.outputs[i].id
 		v := interp.values[varID]
 		if v.Tag == TagPointer {
 			out := v.AsPointer().Val

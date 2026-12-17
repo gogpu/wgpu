@@ -21,6 +21,35 @@ type modulePrep struct {
 	// quadEntries holds the entry points that reach a derivative or an
 	// implicit-LOD sample (see Module.NeedsQuads).
 	quadEntries map[string]bool
+	// structs holds the member layout of every struct type, so a buffer
+	// access through a struct member costs one lookup instead of the type's
+	// ID and two member decorations.
+	structs map[*TypeInfo][]memberLayout
+	// entries holds the interface of every entry point.
+	entries map[*EntryPoint]*entryPrep
+}
+
+// entryPrep is the interface of one entry point: its Input and Output
+// variables in interface order, so an invocation sets them up and collects
+// its outputs without looking each one up in the module's maps.
+type entryPrep struct {
+	inputs  []interfaceVar
+	outputs []interfaceVar
+}
+
+// interfaceVar is an Input or Output variable of an entry point.
+type interfaceVar struct {
+	id      uint32
+	builtIn int   // its BuiltIn decoration, -1 without one
+	zero    Value // the zero value of its pointee type; cloneValue it before use
+}
+
+// memberLayout is what a buffer access needs of one struct member: its type,
+// its Offset decoration and its MatrixStride decoration (0 when undecorated).
+type memberLayout struct {
+	typ       *TypeInfo // nil when the member type is not in the module
+	offset    uint32
+	matStride uint32
 }
 
 // modulePrepState is the lazily built modulePrep of a Module.
@@ -62,6 +91,16 @@ func (m *Module) buildPrep() *modulePrep {
 	slices.Sort(p.private)
 	slices.Sort(p.workgroup)
 	slices.Sort(p.resources)
+	p.structs = make(map[*TypeInfo][]memberLayout)
+	for id, ti := range m.Types {
+		if ti.Kind == TypeStruct {
+			p.structs[ti] = m.memberLayouts(id, ti)
+		}
+	}
+	p.entries = make(map[*EntryPoint]*entryPrep, len(m.EntryPoints))
+	for _, ep := range m.EntryPoints {
+		p.entries[ep] = m.buildEntryPrep(ep)
+	}
 	p.quadEntries = make(map[string]bool)
 	for name, fn := range m.Functions {
 		if m.reachesQuadOp(fn, make(map[*Function]bool)) {
@@ -69,6 +108,56 @@ func (m *Module) buildPrep() *modulePrep {
 		}
 	}
 	return p
+}
+
+// buildEntryPrep returns the interface of entry point ep.
+func (m *Module) buildEntryPrep(ep *EntryPoint) *entryPrep {
+	e := &entryPrep{}
+	for _, varID := range ep.InterfaceIDs {
+		vi, ok := m.Variables[varID]
+		if !ok {
+			continue
+		}
+		v := interfaceVar{id: varID, builtIn: m.GetBuiltIn(varID), zero: zeroValueForVar(m, vi.TypeID)}
+		switch vi.StorageClass {
+		case StorageClassInput:
+			e.inputs = append(e.inputs, v)
+		case StorageClassOutput:
+			e.outputs = append(e.outputs, v)
+		}
+	}
+	return e
+}
+
+// entry returns the interface of entry point ep.
+func (m *Module) entry(ep *EntryPoint) *entryPrep {
+	if e, ok := m.prepared().entries[ep]; ok {
+		return e
+	}
+	// An entry point added after the module was prepared.
+	return m.buildEntryPrep(ep)
+}
+
+// memberLayouts returns the member layouts of struct type ti, whose ID is id.
+func (m *Module) memberLayouts(id uint32, ti *TypeInfo) []memberLayout {
+	members := make([]memberLayout, len(ti.MemberIDs))
+	for i, memberTypeID := range ti.MemberIDs {
+		members[i] = memberLayout{
+			typ:       m.Types[memberTypeID],
+			offset:    m.GetMemberOffset(id, uint32(i)),
+			matStride: m.memberMatrixStride(id, uint32(i)),
+		}
+	}
+	return members
+}
+
+// structMembers returns the member layouts of struct type ti.
+func (m *Module) structMembers(ti *TypeInfo) []memberLayout {
+	if members, ok := m.prepared().structs[ti]; ok {
+		return members
+	}
+	// A type added after the module was prepared (see typeID).
+	return m.memberLayouts(m.typeID(ti), ti)
 }
 
 // typeID returns the ID of the type ti, or 0 if it is not in the module.

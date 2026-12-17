@@ -44,6 +44,18 @@ func TestInvocationArenaDistinctBackings(t *testing.T) {
 		t.Fatal("second SubPointer overwrote the first one's index path")
 	}
 
+	// Two BufferPointers in one invocation must not alias: an access chain
+	// result stays valid while later chains are taken.
+	buf := make([]byte, 16)
+	bp1 := interp.allocBufferPointer(BufferPointer{Buffer: buf, Offset: 4})
+	bp2 := interp.allocBufferPointer(BufferPointer{Buffer: buf, Offset: 8})
+	if bp1 == bp2 {
+		t.Fatal("two BufferPointers are the same object within one invocation")
+	}
+	if bp1.Offset != 4 {
+		t.Fatal("second BufferPointer overwrote the first one")
+	}
+
 	// Two sampled images in one invocation must not alias.
 	si1 := interp.allocSampledImage(ValUint(1), ValUint(2))
 	si2 := interp.allocSampledImage(ValUint(3), ValUint(4))
@@ -76,9 +88,10 @@ func TestArenaLetsTemporariesAllocateNothing(t *testing.T) {
 	n := testing.AllocsPerRun(200, func() {
 		// Reset the bump indices so each run stays inside the arena instead of
 		// spilling to the heap.
-		inv.arrayIdx, inv.subIdx, inv.sampledIdx = 0, 0, 0
+		inv.arrayIdx, inv.subIdx, inv.bufPtrIdx, inv.sampledIdx = 0, 0, 0, 0
 		_ = ValArray(interp.allocArray(4))
 		_ = interp.allocSubPointer(parent, 4)
+		_ = ValBufferPointer(interp.allocBufferPointer(BufferPointer{Offset: 4}))
 		_ = interp.allocSampledImage(ValUint(0), ValUint(0))
 	})
 	if n != 0 {
@@ -159,6 +172,16 @@ func TestArenaHeapFallbackPastTheCaps(t *testing.T) {
 		if got != uint32(i+1) {
 			t.Fatalf("long index path[%d] = %d, want %d", i, got, i+1)
 		}
+	}
+
+	// BufferPointers: fill the arena, then one past it.
+	bp := interp.allocBufferPointer(BufferPointer{Offset: 7})
+	for i := 0; i < invBufPtrCap-1; i++ {
+		interp.allocBufferPointer(BufferPointer{})
+	}
+	bpOver := interp.allocBufferPointer(BufferPointer{Offset: 9})
+	if bp.Offset != 7 || bpOver.Offset != 9 || bp == bpOver {
+		t.Fatal("heap-fallback BufferPointer corrupted an arena one")
 	}
 
 	// Sampled images: fill the arena, then one past it.

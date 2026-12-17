@@ -245,6 +245,31 @@ func decodeTexel(tex *Texture2D, x, y int) (Vec4, bool) {
 	return decodeAt(tex.Data[off:], layout), true
 }
 
+// texelReader decodes texels of one image as readTexel does, its layout
+// looked up once for the several texels a filter footprint reads.
+type texelReader struct {
+	tex    *Texture2D
+	layout sampledFormat
+	ok     bool // the format has a per-texel layout
+}
+
+func newTexelReader(tex *Texture2D) texelReader {
+	layout, ok := sampledLayout(tex)
+	return texelReader{tex: tex, layout: layout, ok: ok}
+}
+
+// read returns texel (x, y), as readTexel(r.tex, x, y) does.
+func (r *texelReader) read(x, y int) Vec4 {
+	if !r.ok {
+		return readTexel(r.tex, x, y) // compressed, or no layout
+	}
+	off, ok := texelOffset(r.tex, x, y, r.layout)
+	if !ok {
+		return Vec4{}
+	}
+	return decodeAt(r.tex.Data[off:], r.layout)
+}
+
 // decodeCompressedTexel decodes texel (x, y) of tex, whose format f is block
 // compressed: it decodes that texel from its own 4x4 block, which the
 // software backend stores as whole blocks, row-major, tex.texelSize() bytes
@@ -340,6 +365,21 @@ func putChannel(b []byte, layout texelLayout, f float32) {
 	}
 }
 
+// unormToFloat converts the unorm value bits of width bits to [0, 1]. The
+// quotient is taken in float64 and rounded once to float32.
+func unormToFloat(bits uint32, width int) float32 {
+	return float32(float64(bits) / float64(uint32(1)<<width-1))
+}
+
+// unorm8ToFloat[b] is unormToFloat(b, 8): the 8-bit unorm channels, the
+// most common texel data, read from a table instead of dividing.
+var unorm8ToFloat = func() (t [256]float32) {
+	for i := range t {
+		t[i] = unormToFloat(uint32(i), 8)
+	}
+	return t
+}()
+
 func getChannel(b []byte, layout texelLayout) float32 {
 	var bits uint32
 	switch layout.bytes {
@@ -353,7 +393,10 @@ func getChannel(b []byte, layout texelLayout) float32 {
 	width := 8 * layout.bytes
 	switch layout.kind {
 	case texelUnorm:
-		return float32(float64(bits) / float64(uint32(1)<<width-1))
+		if layout.bytes == 1 {
+			return unorm8ToFloat[bits]
+		}
+		return unormToFloat(bits, width)
 	case texelSnorm:
 		s := signExtend(bits, width)
 		return clampFloat(float32(float64(s)/float64(int32(1)<<(width-1)-1)), -1, 1)

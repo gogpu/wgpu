@@ -241,10 +241,11 @@ func sampleLevel(tex *Texture2D, samp *Sampler, filter uint32, l int, c Vec4, of
 		return readTexel(&lc.img, x, y)
 	}
 	f := linearFootprint(&lc)
-	t00 := readTexel(&lc.img, f.x0, f.y0)
-	t10 := readTexel(&lc.img, f.x1, f.y0)
-	t01 := readTexel(&lc.img, f.x0, f.y1)
-	t11 := readTexel(&lc.img, f.x1, f.y1)
+	rd := newTexelReader(&lc.img)
+	t00 := rd.read(f.x0, f.y0)
+	t10 := rd.read(f.x1, f.y0)
+	t01 := rd.read(f.x0, f.y1)
+	t11 := rd.read(f.x1, f.y1)
 	var r Vec4
 	for i := range r {
 		r[i] = f.blend(t00[i], t10[i], t01[i], t11[i])
@@ -447,10 +448,11 @@ func compareLevel(tex *Texture2D, samp *Sampler, filter uint32, l int, c Vec4, o
 		return cmp.test(tex.Format, readTexel(&lc.img, x, y)[0])
 	}
 	f := linearFootprint(&lc)
-	t00 := cmp.test(tex.Format, readTexel(&lc.img, f.x0, f.y0)[0])
-	t10 := cmp.test(tex.Format, readTexel(&lc.img, f.x1, f.y0)[0])
-	t01 := cmp.test(tex.Format, readTexel(&lc.img, f.x0, f.y1)[0])
-	t11 := cmp.test(tex.Format, readTexel(&lc.img, f.x1, f.y1)[0])
+	rd := newTexelReader(&lc.img)
+	t00 := cmp.test(tex.Format, rd.read(f.x0, f.y0)[0])
+	t10 := cmp.test(tex.Format, rd.read(f.x1, f.y0)[0])
+	t01 := cmp.test(tex.Format, rd.read(f.x0, f.y1)[0])
+	t11 := cmp.test(tex.Format, rd.read(f.x1, f.y1)[0])
 	return f.blend(t00, t10, t01, t11)
 }
 
