@@ -97,18 +97,8 @@ func (p *ComputePassEncoder) SetBindGroup(index uint32, group *resource.BindGrou
 		return
 	}
 	p.binder.SetGroup(index, group, offsets)
-	p.trackRef(group.Ref())
-	// Clone individual buffer ResourceRefs to keep them alive until GPU completes.
-	// Matches Rust wgpu merge_bind_group → ResourceMetadata.insert(Arc<Buffer>).
-	for _, buf := range group.BoundBuffers() {
-		if cb := buf.CoreBuffer(); cb != nil && cb.Ref != nil {
-			p.trackRef(cb.Ref)
-		}
-	}
-	// Track bind group itself for submit-time validation (VAL-B5 and, via
-	// group.boundBuffers/boundTextures, VAL-A6). The group's own slices are
-	// walked at Submit, so there is nothing to fan out here.
-	p.encoder.TrackBindGroup(group)
+	// The group's references are taken once per encoder (trackBindGroup).
+	trackBindGroup(p.encoder, group)
 	if p.test != nil {
 		p.test.BindGroupBound(p.testPass, index, offsets)
 	}
@@ -244,8 +234,7 @@ func (p *ComputePassEncoder) DispatchIndirect(buffer *resource.Buffer, offset ui
 			offset, buffer.Size(), core.ErrDispatchIndirectBufferOverrun))
 		return
 	}
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 
 	// FEAT-COMPUTE-004: GPU-side indirect dispatch validation.
 	// If the device has an IndirectValidation pipeline, run a pre-dispatch

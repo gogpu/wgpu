@@ -43,10 +43,9 @@ func renderableViewError(label string, index int, resolve bool, view *TextureVie
 		return nil
 	}
 	tex := view.Parent
-	err := &RenderPassValidationError{
-		Kind: RenderPassErrorTextureViewNotRenderable, Label: label,
-		AttachmentIndex: index, ResolveTarget: resolve,
-	}
+	// The error is built only for a view that fails: BeginRenderPass checks
+	// every attachment of every pass, and a valid view must not allocate.
+	var err RenderPassValidationError
 	switch {
 	case !(tex.Usage() | view.InternalUsage).Contains(gputypes.TextureUsageRenderAttachment):
 		err.Reason, err.Usage = TextureViewNotRenderableUsage, tex.Usage()
@@ -61,7 +60,11 @@ func renderableViewError(label string, index int, resolve bool, view *TextureVie
 	default:
 		return nil
 	}
-	return err
+	err.Kind, err.Label = RenderPassErrorTextureViewNotRenderable, label
+	err.AttachmentIndex, err.ResolveTarget = index, resolve
+	heapErr := new(RenderPassValidationError)
+	*heapErr = err
+	return heapErr
 }
 
 func renderableViewDimension(dim gputypes.TextureViewDimension, resolve bool) bool {

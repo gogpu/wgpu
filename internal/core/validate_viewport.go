@@ -23,24 +23,26 @@ import (
 // spec is normative, as for every other check in this package.
 //
 // The rules that depend on maxTextureDimension2D are skipped when the limit was
-// never populated (0), the convention the vertex stride checks use too.
-func validateViewport(vp gputypes.Viewport, limits gputypes.Limits, label string) error {
+// never populated (0), the convention the vertex stride checks use too. Only
+// that limit is taken: SetViewport runs per draw, and gputypes.Limits is a
+// large struct to copy on every call.
+func validateViewport(vp gputypes.Viewport, maxTextureDimension2D uint32, label string) error {
 	switch {
-	case !viewportSizeValid(vp, limits):
+	case !viewportSizeValid(vp, maxTextureDimension2D):
 		return &RenderPassValidationError{
 			Kind:     RenderPassErrorInvalidViewportRectSize,
 			Label:    label,
 			Viewport: vp,
-			Limit:    limits.MaxTextureDimension2D,
+			Limit:    maxTextureDimension2D,
 		}
-	case !viewportPositionValid(vp, limits):
+	case !viewportPositionValid(vp, maxTextureDimension2D):
 		err := &RenderPassValidationError{
 			Kind:     RenderPassErrorInvalidViewportRectPosition,
 			Label:    label,
 			Viewport: vp,
 		}
 		// Zero marks the "limit unknown" form of the message.
-		if maxDim := float32(limits.MaxTextureDimension2D); maxDim > 0 {
+		if maxDim := float32(maxTextureDimension2D); maxDim > 0 {
 			err.ViewportMin = -2 * maxDim
 			err.ViewportMax = 2*maxDim - 1
 		}
@@ -57,11 +59,11 @@ func validateViewport(vp gputypes.Viewport, limits gputypes.Limits, label string
 
 // viewportSizeValid reports whether width and height are finite and within
 // [0, maxTextureDimension2D].
-func viewportSizeValid(vp gputypes.Viewport, limits gputypes.Limits) bool {
+func viewportSizeValid(vp gputypes.Viewport, maxTextureDimension2D uint32) bool {
 	if !isFinite32(vp.Width) || !isFinite32(vp.Height) || vp.Width < 0 || vp.Height < 0 {
 		return false
 	}
-	maxDim := float32(limits.MaxTextureDimension2D)
+	maxDim := float32(maxTextureDimension2D)
 	return maxDim <= 0 || (vp.Width <= maxDim && vp.Height <= maxDim)
 }
 
@@ -69,11 +71,11 @@ func viewportSizeValid(vp gputypes.Viewport, limits gputypes.Limits) bool {
 // limit is known, whether the origin is at or above -2 *
 // maxTextureDimension2D and the extent ends at or below
 // 2 * maxTextureDimension2D - 1.
-func viewportPositionValid(vp gputypes.Viewport, limits gputypes.Limits) bool {
+func viewportPositionValid(vp gputypes.Viewport, maxTextureDimension2D uint32) bool {
 	if !isFinite32(vp.X) || !isFinite32(vp.Y) {
 		return false
 	}
-	maxDim := float32(limits.MaxTextureDimension2D)
+	maxDim := float32(maxTextureDimension2D)
 	if maxDim <= 0 {
 		return true
 	}

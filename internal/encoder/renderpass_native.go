@@ -43,6 +43,9 @@ type RenderPassEncoder struct {
 	// pipelineSet tracks whether SetPipeline has been called.
 	// Draw commands require a pipeline to be set first.
 	pipelineSet bool
+	// pipeline is the pipeline SetPipeline set last, nil when none is set
+	// (also after ExecuteBundles). Setting it again changes nothing.
+	pipeline *pipeline.RenderPipeline
 	// binder holds the bind groups set on the pass, validates them at draw
 	// time and binds them to the backend before each draw, matching Rust
 	// wgpu-core's Binder.
@@ -60,6 +63,11 @@ type RenderPassEncoder struct {
 	// Used to validate against the pipeline's StripIndexFormat at DrawIndexed/DrawIndexedIndirect time.
 	// Matches Rust wgpu-core State.index.buffer_format (render.rs:568-582).
 	indexBufferFormat gputypes.IndexFormat
+	// indexBuffer and indexBufferOffset are the rest of the index buffer
+	// binding SetIndexBuffer made last; with indexBufferFormat they tell a
+	// repeated binding apart from a new one.
+	indexBuffer       *resource.Buffer
+	indexBufferOffset uint64
 	// currentStripIndexFormat stores the pipeline's StripIndexFormat for draw-time validation.
 	// Set by SetPipeline from RenderPipeline.stripIndexFormat.
 	currentStripIndexFormat *gputypes.IndexFormat
@@ -106,6 +114,15 @@ func (p *RenderPassEncoder) trackRef(ref *core.ResourceRef) {
 // call, exactly as the pre-move method did; this method is the state update
 // that follows a non-nil pipeline.
 func (p *RenderPassEncoder) SetPipeline(pl *pipeline.RenderPipeline) {
+	// Setting the pipeline that is already set changes no state, binding or
+	// usage, so nothing is recorded: the backend keeps the pipeline bound,
+	// and its reference is already tracked. Rust wgpu-core skips it the same
+	// way (RenderPass::set_pipeline, StateChange::set_and_check_redundant);
+	// ExecuteBundles clears the pipeline, so a set after a bundle is recorded.
+	if pl != nil && pl == p.pipeline {
+		return
+	}
+	p.pipeline = pl
 	p.pipelineSet = true
 	p.requiredVertexBuffers = pl.RequiredVertexBuffers()
 	p.currentStripIndexFormat = pl.StripIndexFormat()
@@ -137,35 +154,64 @@ func (p *RenderPassEncoder) SetBindGroup(index uint32, group *resource.BindGroup
 		p.encoder.SetError(err)
 		return
 	}
-	p.binder.SetGroup(index, group, offsets)
-	p.trackBindGroup(group)
-	// A render pass is one usage scope: every bind group set in it counts.
-	if err := p.core.MergeBindGroup(group.Usages()); err != nil {
-		p.encoder.SetError(fmt.Errorf("wgpu: RenderPass.SetBindGroup: index %d: %w", index, err))
+	// A group the slot already holds with the same offsets was tracked and
+	// merged into the pass's usage scope when it was set, and its backend
+	// binding stays current: the binder reports no change and the rest is
+	// skipped. The validation above still runs for every call.
+	if p.binder.SetGroup(index, group, offsets) {
+		trackBindGroup(p.encoder, group)
+		// A render pass is one usage scope: every bind group set in it counts.
+		if err := p.core.MergeBindGroup(group.Usages()); err != nil {
+			p.encoder.SetError(fmt.Errorf("wgpu: RenderPass.SetBindGroup: index %d: %w", index, err))
+		}
 	}
 	if p.test != nil {
 		p.test.BindGroupBound(p.testPass, index, offsets)
 	}
 }
 
-// trackBindGroup keeps a bind group used in the pass and its buffers alive
+// trackBindGroup keeps a bind group used in a pass and its buffers alive
 // until the GPU completes the submission, and records the group for
-// submit-time validation.
-func (p *RenderPassEncoder) trackBindGroup(group *resource.BindGroup) {
-	p.trackRef(group.Ref())
+// submit-time validation. The render and the compute pass share it.
+//
+// The references are taken once per encoder: a group already recorded in
+// usedBindGroups has them. Every path that records a group takes them with it
+// (this function, and ExecuteBundles through the bundle's references, which
+// hold each of its groups and their buffers), so a group set again in a later
+// draw or pass only costs the lookup. Rust wgpu-core keeps one Arc per
+// resource in the command buffer's trackers the same way.
+func trackBindGroup(e *CommandEncoder, group *resource.BindGroup) {
+	if _, seen := e.usedBindGroups[group]; seen {
+		return
+	}
+	e.TrackRef(group.Ref())
 	// Clone individual buffer ResourceRefs to keep them alive until GPU completes.
 	// Matches Rust wgpu merge_bind_group → ResourceMetadata.insert(Arc<Buffer>).
 	// Without this, Buffer.Release() before Submit can HAL-destroy buffers
 	// that are still referenced by a pending command buffer.
 	for _, buf := range group.BoundBuffers() {
 		if cb := buf.CoreBuffer(); cb != nil && cb.Ref != nil {
-			p.trackRef(cb.Ref)
+			e.TrackRef(cb.Ref)
 		}
 	}
 	// Track bind group itself for submit-time validation (VAL-B5 and, via
 	// group.boundBuffers/boundTextures, VAL-A6). The group's own slices are
 	// walked at Submit, so there is nothing to fan out here.
-	p.encoder.TrackBindGroup(group)
+	e.TrackBindGroup(group)
+}
+
+// trackBuffer keeps a buffer a pass binds or reads (vertex, index, indirect
+// and count buffers) alive until the GPU completes the submission, and
+// records it for submit-time validation (VAL-A6). Like trackBindGroup it takes
+// the reference once per encoder: every path that records a buffer in
+// usedBuffers takes its reference with it (the passes, the copy commands, and
+// ExecuteBundles through the bundle's references).
+func trackBuffer(e *CommandEncoder, buffer *resource.Buffer) {
+	if _, seen := e.usedBuffers[buffer]; seen {
+		return
+	}
+	e.TrackRef(buffer.CoreBuffer().Ref)
+	e.TrackBuffer(buffer)
 }
 
 // flushBindGroups binds the bind groups whose backend binding is stale, right
@@ -185,8 +231,7 @@ func (p *RenderPassEncoder) SetVertexBuffer(slot uint32, buffer *resource.Buffer
 	if slot+1 > p.vertexBufferCount {
 		p.vertexBufferCount = slot + 1
 	}
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 	p.core.SetVertexBuffer(slot, buffer.CoreBuffer(), offset)
 	if p.test != nil {
 		p.test.VertexBufferBound(p.testPass, slot, buffer.Label(), offset, buffer.Size())
@@ -199,11 +244,18 @@ func (p *RenderPassEncoder) SetIndexBuffer(buffer *resource.Buffer, format gputy
 		p.encoder.SetError(fmt.Errorf("wgpu: RenderPass.SetIndexBuffer: buffer is nil"))
 		return
 	}
-	p.indexBufferSet = true
-	p.indexBufferFormat = format
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
-	p.core.SetIndexBuffer(buffer.CoreBuffer(), format, offset)
+	// Binding the index buffer that is already bound, with the same format
+	// and offset, changes no state: its usage is in the pass's scope and its
+	// reference is tracked, so the backend is not asked again.
+	// ExecuteBundles clears the binding, so a set after a bundle is recorded.
+	if !p.indexBufferSet || buffer != p.indexBuffer || format != p.indexBufferFormat || offset != p.indexBufferOffset {
+		p.indexBufferSet = true
+		p.indexBufferFormat = format
+		p.indexBuffer = buffer
+		p.indexBufferOffset = offset
+		trackBuffer(p.encoder, buffer)
+		p.core.SetIndexBuffer(buffer.CoreBuffer(), format, offset)
+	}
 	if p.test != nil {
 		p.test.IndexBufferBound(p.testPass, buffer.Label(), format, offset, buffer.Size())
 	}
@@ -374,8 +426,7 @@ func (p *RenderPassEncoder) MultiDrawIndirect(buffer *resource.Buffer, offset ui
 			offset, drawCount, buffer.Size(), core.ErrDrawIndirectBufferOverrun))
 		return
 	}
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 	p.flushBindGroups()
 	p.core.MultiDrawIndirect(buffer.CoreBuffer(), offset, drawCount)
 }
@@ -447,8 +498,7 @@ func (p *RenderPassEncoder) MultiDrawIndexedIndirect(buffer *resource.Buffer, of
 			offset, drawCount, buffer.Size(), core.ErrDrawIndirectBufferOverrun))
 		return
 	}
-	p.trackRef(buffer.CoreBuffer().Ref)
-	p.encoder.TrackBuffer(buffer)
+	trackBuffer(p.encoder, buffer)
 	p.flushBindGroups()
 	p.core.MultiDrawIndexedIndirect(buffer.CoreBuffer(), offset, drawCount)
 }
@@ -570,10 +620,12 @@ func (p *RenderPassEncoder) End() error {
 func (p *RenderPassEncoder) resetBundleState() {
 	p.binder.reset()
 	p.pipelineSet = false
+	p.pipeline = nil
 	p.requiredVertexBuffers = 0
 	p.currentStripIndexFormat = nil
 	p.vertexBufferCount = 0
 	p.indexBufferSet = false
+	p.indexBuffer = nil
 }
 
 // SetPassStateForTest seeds the pass state the root package's white-box test
