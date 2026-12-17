@@ -4,6 +4,7 @@ package track
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gogpu/gputypes"
@@ -268,11 +269,8 @@ func (t *TextureTracker) Size() int {
 // Reference: wgpu-core track/texture.rs TextureTracker::set_from_usage_scope
 func (t *TextureTracker) Merge(scope *TextureUsageScope) []TexturePendingTransition {
 	var transitions textureTransitionList
-	for i := range scope.states {
-		index, valid := trackerIndexAt(i)
-		if valid && scope.metadata.IsOwned(index) {
-			t.mergeTexture(&transitions, index, &scope.states[i], &scope.states[i])
-		}
+	for _, index := range scope.sortedUsed() {
+		t.mergeTexture(&transitions, index, &scope.states[index], &scope.states[index])
 	}
 	return transitions
 }
@@ -308,20 +306,15 @@ func (t *TextureTracker) MergeEncoder(enc *EncoderTextureTracker) []TexturePendi
 		return nil
 	}
 	var transitions textureTransitionList
-	for i := range enc.end {
-		index, valid := trackerIndexAt(i)
-		if valid && enc.metadata.IsOwned(index) {
-			t.mergeTexture(&transitions, index, &enc.start[i], &enc.end[i])
-		}
+	for _, index := range enc.sortedUsed() {
+		t.mergeTexture(&transitions, index, &enc.start[index], &enc.end[index])
 	}
 	return transitions
 }
 
 // ensureSize grows the state vector if needed.
 func (t *TextureTracker) ensureSize(size int) {
-	for len(t.states) < size {
-		t.states = append(t.states, textureState{})
-	}
+	t.states = growZeroed(t.states, size)
 }
 
 // mergeTexture applies a use of a texture that first uses each subresource
@@ -349,6 +342,8 @@ func (t *TextureTracker) mergeTexture(transitions *textureTransitionList, index 
 type TextureUsageScope struct {
 	states   []textureState
 	metadata ResourceMetadata
+	// used lists the indices the scope owns; see BufferUsageScope.used.
+	used []TrackerIndex
 }
 
 // NewTextureUsageScope creates a new usage scope.
@@ -375,7 +370,7 @@ func (s *TextureUsageScope) SetSubresourceUsage(index TrackerIndex, selector Tex
 	s.ensureSize(int(index) + 1)
 	if !s.metadata.IsOwned(index) {
 		s.states[index].reset(TextureUsesNone)
-		s.metadata.SetOwned(index, true)
+		s.own(index)
 	}
 	return s.states[index].merge(index, selector, usage)
 }
@@ -387,7 +382,22 @@ func (s *TextureUsageScope) SetSubresourceUsage(index TrackerIndex, selector Tex
 func (s *TextureUsageScope) ReplaceUsage(index TrackerIndex, usage TextureUses) {
 	s.ensureSize(int(index) + 1)
 	s.states[index].reset(usage)
+	if !s.metadata.IsOwned(index) {
+		s.own(index)
+	}
+}
+
+// own marks an index the scope does not own yet as owned.
+func (s *TextureUsageScope) own(index TrackerIndex) {
 	s.metadata.SetOwned(index, true)
+	s.used = append(s.used, index)
+}
+
+// sortedUsed returns the indices the scope owns in ascending order, the
+// order a walk over the whole state vector visited them in.
+func (s *TextureUsageScope) sortedUsed() []TrackerIndex {
+	slices.Sort(s.used)
+	return s.used
 }
 
 // GetUsage returns the usage every subresource of a texture shares in this
@@ -410,23 +420,20 @@ func (s *TextureUsageScope) IsEmpty() bool {
 	return s.metadata.Count() == 0
 }
 
-// Clear resets the scope for reuse.
+// Clear resets the scope for reuse. Only the indices the scope used are
+// visited. Their states stay in place with the storage of their
+// subresources; SetSubresourceUsage and ReplaceUsage reset each before its
+// next use.
 func (s *TextureUsageScope) Clear() {
-	s.states = s.states[:0]
-	s.metadata.Clear()
+	for _, index := range s.used {
+		s.metadata.SetOwned(index, false)
+	}
+	s.used = s.used[:0]
 }
 
-// ensureSize grows the state vector if needed. States a Clear dropped are
-// taken back, with the storage of their subresources; SetUsage resets each
-// before its first use.
+// ensureSize grows the state vector if needed.
 func (s *TextureUsageScope) ensureSize(size int) {
-	for len(s.states) < size {
-		if len(s.states) < cap(s.states) {
-			s.states = s.states[:len(s.states)+1]
-			continue
-		}
-		s.states = append(s.states, textureState{})
-	}
+	s.states = growZeroed(s.states, size)
 }
 
 // TexturePendingTransition represents a texture state transition that needs

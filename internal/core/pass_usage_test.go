@@ -305,6 +305,60 @@ func TestComputePass_BarrierBetweenDispatches(t *testing.T) {
 	}
 }
 
+// A compute pass reuses its dispatch scope and its transition and barrier
+// lists for every dispatch: each dispatch must get exactly its own barriers,
+// with nothing left over from a longer list of an earlier dispatch.
+func TestComputePass_DispatchBarrierListsReused(t *testing.T) {
+	enc, rec, device := newPassUsageTestEncoder(t)
+	a := newPassUsageTestTexture(device, "a")
+	b := newPassUsageTestTexture(device, "b")
+
+	pass, err := enc.BeginComputePass(nil)
+	if err != nil {
+		t.Fatalf("BeginComputePass: %v", err)
+	}
+	dispatches := [][]*BindGroupUsages{
+		{textureUses(a, track.TextureUsesStorageWrite), textureUses(b, track.TextureUsesResource)},
+		{textureUses(a, track.TextureUsesResource), textureUses(b, track.TextureUsesStorageWrite)},
+		{textureUses(a, track.TextureUsesStorageWrite)},
+		{textureUses(a, track.TextureUsesStorageWrite)},
+	}
+	for _, groups := range dispatches {
+		if err := pass.FlushDispatch(groups, nil, track.BufferUsesNone); err != nil {
+			t.Fatalf("FlushDispatch: %v", err)
+		}
+		pass.Dispatch(1, 1, 1)
+	}
+	if err := pass.End(); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+
+	wantLog := []string{"compute pass", "dispatch", "texture barrier", "dispatch", "texture barrier", "dispatch", "texture barrier", "dispatch"}
+	if got := rec.log[0]; len(got) != len(wantLog) {
+		t.Fatalf("log = %v, want %v", got, wantLog)
+	}
+	type barrier struct {
+		name     string
+		from, to gputypes.TextureUsage
+	}
+	storage, sampled := gputypes.TextureUsageStorageBinding, gputypes.TextureUsageTextureBinding
+	want := []barrier{
+		{"a", storage, sampled}, {"b", sampled, storage}, // dispatch 2
+		{"a", sampled, storage}, // dispatch 3
+		{"a", storage, storage}, // dispatch 4: storage writes are fenced
+	}
+	got := rec.texture[0]
+	if len(got) != len(want) {
+		t.Fatalf("texture barriers = %d, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		g := barrier{got[i].Texture.(namedTexture).name, got[i].Usage.OldUsage, got[i].Usage.NewUsage}
+		if g != w {
+			t.Errorf("barrier %d = %+v, want %+v", i, g, w)
+		}
+	}
+}
+
 // Usages inside one dispatch must be compatible.
 func TestComputePass_DispatchUsageConflict(t *testing.T) {
 	enc, _, device := newPassUsageTestEncoder(t)

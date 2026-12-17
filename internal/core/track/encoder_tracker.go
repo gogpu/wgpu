@@ -2,7 +2,11 @@
 
 package track
 
-import "github.com/gogpu/gputypes"
+import (
+	"slices"
+
+	"github.com/gogpu/gputypes"
+)
 
 // Usage scopes versus command-buffer trackers
 //
@@ -40,6 +44,10 @@ type EncoderTextureTracker struct {
 	start    []textureState
 	end      []textureState
 	metadata ResourceMetadata
+	// used lists the indices the tracker owns, so merging it into the device
+	// tracker and resetting it take time proportional to the textures the
+	// command buffer uses, not to the largest texture index on the device.
+	used []TrackerIndex
 }
 
 // NewEncoderTextureTracker creates an empty command-buffer texture tracker.
@@ -80,13 +88,18 @@ func (t *EncoderTextureTracker) SetFromScope(scope *TextureUsageScope) []Texture
 	if scope == nil {
 		return nil
 	}
-	var transitions textureTransitionList
-	for i := range scope.states {
-		index, valid := trackerIndexAt(i)
-		if !valid || !scope.metadata.IsOwned(index) {
-			continue
-		}
-		source := &scope.states[i]
+	return t.AppendFromScope(nil, scope)
+}
+
+// AppendFromScope is SetFromScope appending the transitions to pending, so
+// a caller that applies a scope per dispatch can reuse one list.
+func (t *EncoderTextureTracker) AppendFromScope(pending []TexturePendingTransition, scope *TextureUsageScope) []TexturePendingTransition {
+	if scope == nil {
+		return pending
+	}
+	transitions := textureTransitionList(pending)
+	for _, index := range scope.sortedUsed() {
+		source := &scope.states[index]
 		start, end := t.own(index)
 		if source.isWhole() {
 			if source.usage != TextureUsesNone {
@@ -173,15 +186,31 @@ func (t *EncoderTextureTracker) own(index TrackerIndex) (start, end *textureStat
 		start.reset(TextureUsesNone)
 		end.reset(TextureUsesNone)
 		t.metadata.SetOwned(index, true)
+		t.used = append(t.used, index)
 	}
 	return start, end
 }
 
-func (t *EncoderTextureTracker) ensureSize(size int) {
-	for len(t.end) < size {
-		t.start = append(t.start, textureState{})
-		t.end = append(t.end, textureState{})
+// Reset empties the tracker for reuse by another command buffer. Only the
+// indices it used are visited; their states, with the storage of their
+// subresources, are reset on their next first use.
+func (t *EncoderTextureTracker) Reset() {
+	for _, index := range t.used {
+		t.metadata.SetOwned(index, false)
 	}
+	t.used = t.used[:0]
+}
+
+// sortedUsed returns the indices the tracker owns in ascending order, the
+// order a walk over the whole state vector visited them in.
+func (t *EncoderTextureTracker) sortedUsed() []TrackerIndex {
+	slices.Sort(t.used)
+	return t.used
+}
+
+func (t *EncoderTextureTracker) ensureSize(size int) {
+	t.start = growZeroed(t.start, size)
+	t.end = growZeroed(t.end, size)
 }
 
 // EncoderBufferTracker tracks buffer states across the commands of one
@@ -192,6 +221,8 @@ type EncoderBufferTracker struct {
 	start    []BufferUses
 	end      []BufferUses
 	metadata ResourceMetadata
+	// used lists the indices the tracker owns; see EncoderTextureTracker.used.
+	used []TrackerIndex
 }
 
 // NewEncoderBufferTracker creates an empty command-buffer buffer tracker.
@@ -222,6 +253,7 @@ func (t *EncoderBufferTracker) SetSingle(index TrackerIndex, usage BufferUses) (
 		t.start[index] = usage
 		t.end[index] = usage
 		t.metadata.SetOwned(index, true)
+		t.used = append(t.used, index)
 		return PendingTransition{}, false
 	}
 	current := t.end[index]
@@ -243,13 +275,17 @@ func (t *EncoderBufferTracker) SetFromScope(scope *BufferUsageScope) []PendingTr
 	if scope == nil {
 		return nil
 	}
-	var transitions []PendingTransition
-	for i := range scope.states {
-		index, valid := trackerIndexAt(i)
-		if !valid || !scope.metadata.IsOwned(index) {
-			continue
-		}
-		if transition, ok := t.SetSingle(index, scope.states[i].usage); ok {
+	return t.AppendFromScope(nil, scope)
+}
+
+// AppendFromScope is SetFromScope appending the transitions to transitions,
+// so a caller that applies a scope per dispatch can reuse one list.
+func (t *EncoderBufferTracker) AppendFromScope(transitions []PendingTransition, scope *BufferUsageScope) []PendingTransition {
+	if scope == nil {
+		return transitions
+	}
+	for _, index := range scope.sortedUsed() {
+		if transition, ok := t.SetSingle(index, scope.states[index].usage); ok {
 			transitions = append(transitions, transition)
 		}
 	}
@@ -282,21 +318,26 @@ func (t *EncoderBufferTracker) IsEmpty() bool {
 	return t.metadata.Count() == 0
 }
 
-func (t *EncoderBufferTracker) ensureSize(size int) {
-	for len(t.end) < size {
-		t.start = append(t.start, BufferUsesNone)
-		t.end = append(t.end, BufferUsesNone)
+// Reset empties the tracker for reuse by another command buffer. Only the
+// indices it used are visited; their states are overwritten on their next
+// first use.
+func (t *EncoderBufferTracker) Reset() {
+	for _, index := range t.used {
+		t.metadata.SetOwned(index, false)
 	}
+	t.used = t.used[:0]
 }
 
-// trackerIndexAt converts a dense state-slice position into a TrackerIndex.
-// Positions outside the TrackerIndex range (never produced by the allocator)
-// are reported invalid instead of being truncated.
-func trackerIndexAt(i int) (TrackerIndex, bool) {
-	if i < 0 || uint64(i) >= uint64(InvalidTrackerIndex) {
-		return 0, false
-	}
-	return TrackerIndex(i), true
+// sortedUsed returns the indices the tracker owns in ascending order, the
+// order a walk over the whole state vector visited them in.
+func (t *EncoderBufferTracker) sortedUsed() []TrackerIndex {
+	slices.Sort(t.used)
+	return t.used
+}
+
+func (t *EncoderBufferTracker) ensureSize(size int) {
+	t.start = growZeroed(t.start, size)
+	t.end = growZeroed(t.end, size)
 }
 
 // TextureUsesFromUsage converts a public texture usage, as passed to an

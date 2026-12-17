@@ -243,14 +243,3 @@ func TestTextureUsesFromUsage(t *testing.T) {
 		}
 	}
 }
-
-func TestTrackerIndexAt(t *testing.T) {
-	t.Parallel()
-
-	if idx, ok := trackerIndexAt(5); !ok || idx != 5 {
-		t.Errorf("trackerIndexAt(5) = %d, %v", idx, ok)
-	}
-	if _, ok := trackerIndexAt(-1); ok {
-		t.Error("negative position accepted")
-	}
-}

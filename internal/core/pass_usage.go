@@ -52,6 +52,14 @@ type passUsageScope struct {
 
 	bufferRefs  []*Buffer
 	textureRefs []BindGroupTextureUse
+
+	// Lists scopeBarriersLocked reuses each time it applies this scope, so
+	// a compute pass, which applies its scope once per dispatch, does not
+	// allocate them for every dispatch.
+	bufferTransitions  []track.PendingTransition
+	textureTransitions []track.TexturePendingTransition
+	bufferBarriers     []hal.BufferBarrier
+	textureBarriers    []hal.TextureBarrier
 }
 
 func newPassUsageScope() *passUsageScope {
@@ -160,6 +168,10 @@ func (s *passUsageScope) mergeBindGroup(usages *BindGroupUsages) error {
 // commands. Entries that cannot be resolved to a HAL resource (destroyed
 // resources) are skipped. Caller must hold e.mu.
 //
+// The returned lists are the scope's own storage, valid until the scope is
+// applied again. No HAL backend keeps the lists TransitionBuffers and
+// TransitionTextures are given.
+//
 // Reference: wgpu-core track/mod.rs Tracker::set_from_usage_scope +
 // CommandEncoder::drain_barriers
 func (e *CoreCommandEncoder) scopeBarriersLocked(
@@ -169,20 +181,23 @@ func (e *CoreCommandEncoder) scopeBarriersLocked(
 	if e.mutable == nil {
 		return nil, nil
 	}
-	var bufferBarriers []hal.BufferBarrier
+	bufferBarriers := scope.bufferBarriers[:0]
 	if tracker := e.mutable.bufferTracker; tracker != nil {
-		for _, transition := range tracker.SetFromScope(scope.buffers) {
+		scope.bufferTransitions = tracker.AppendFromScope(scope.bufferTransitions[:0], scope.buffers)
+		for _, transition := range scope.bufferTransitions {
 			if raw := scope.resolveBuffer(transition.Index, guard); raw != nil {
 				bufferBarriers = append(bufferBarriers, transition.IntoHAL(raw))
 			}
 		}
 	}
-	var textureBarriers []hal.TextureBarrier
+	scope.bufferBarriers = bufferBarriers
+	textureBarriers := scope.textureBarriers[:0]
 	if tracker := e.mutable.textureTracker; tracker != nil {
 		// The transitions of one texture's subresources come together.
 		resolvedIndex := track.InvalidTrackerIndex
 		var resolvedTexture hal.Texture
-		for _, transition := range tracker.SetFromScope(scope.textures) {
+		scope.textureTransitions = tracker.AppendFromScope(scope.textureTransitions[:0], scope.textures)
+		for _, transition := range scope.textureTransitions {
 			if transition.Index != resolvedIndex {
 				resolvedIndex = transition.Index
 				resolvedTexture = scope.resolveTexture(transition.Index, guard)
@@ -192,6 +207,7 @@ func (e *CoreCommandEncoder) scopeBarriersLocked(
 			}
 		}
 	}
+	scope.textureBarriers = textureBarriers
 	return bufferBarriers, textureBarriers
 }
 

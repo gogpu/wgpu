@@ -3,6 +3,8 @@
 package track
 
 import (
+	"slices"
+
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/hal"
 )
@@ -164,9 +166,7 @@ func (t *BufferTracker) Size() int {
 
 // ensureSize grows the state vector if needed.
 func (t *BufferTracker) ensureSize(size int) {
-	for len(t.states) < size {
-		t.states = append(t.states, BufferState{})
-	}
+	t.states = growZeroed(t.states, size)
 }
 
 // Merge merges usage from scope into tracker, returning needed transitions.
@@ -175,16 +175,8 @@ func (t *BufferTracker) ensureSize(size int) {
 func (t *BufferTracker) Merge(scope *BufferUsageScope) []PendingTransition {
 	var transitions []PendingTransition
 
-	for i := range scope.states {
-		if i < 0 || uint64(i) >= uint64(InvalidTrackerIndex) {
-			continue // Skip if index would overflow TrackerIndex
-		}
-		index := TrackerIndex(i)
-		if !scope.metadata.IsOwned(index) {
-			continue
-		}
-
-		newUsage := scope.states[i].usage
+	for _, index := range scope.sortedUsed() {
+		newUsage := scope.states[index].usage
 		oldUsage := t.GetUsage(index)
 
 		// If buffer not tracked in device, add it
@@ -240,12 +232,8 @@ func (t *BufferTracker) MergeEncoder(enc *EncoderBufferTracker) []PendingTransit
 		return nil
 	}
 	var transitions []PendingTransition
-	for i := range enc.end {
-		index, valid := trackerIndexAt(i)
-		if !valid || !enc.metadata.IsOwned(index) {
-			continue
-		}
-		start, end := enc.start[i], enc.end[i]
+	for _, index := range enc.sortedUsed() {
+		start, end := enc.start[index], enc.end[index]
 		if !t.IsTracked(index) {
 			t.InsertSingle(index, end)
 			continue
@@ -269,6 +257,11 @@ func (t *BufferTracker) MergeEncoder(enc *EncoderBufferTracker) []PendingTransit
 type BufferUsageScope struct {
 	states   []BufferState
 	metadata ResourceMetadata
+	// used lists the indices the scope owns, so Clear and the trackers that
+	// consume the scope take time proportional to the buffers the scope
+	// uses, not to the largest buffer index on the device. states is never
+	// shrunk, so a scope reused per dispatch stops growing.
+	used []TrackerIndex
 }
 
 // NewBufferUsageScope creates a new usage scope.
@@ -297,7 +290,7 @@ func (s *BufferUsageScope) SetUsage(index TrackerIndex, usage BufferUses) error 
 		s.states[index].usage = existing | usage
 	} else {
 		s.states[index] = BufferState{usage: usage}
-		s.metadata.SetOwned(index, true)
+		s.own(index)
 	}
 
 	return nil
@@ -309,7 +302,22 @@ func (s *BufferUsageScope) SetUsage(index TrackerIndex, usage BufferUses) error 
 func (s *BufferUsageScope) ReplaceUsage(index TrackerIndex, usage BufferUses) {
 	s.ensureSize(int(index) + 1)
 	s.states[index] = BufferState{usage: usage}
+	if !s.metadata.IsOwned(index) {
+		s.own(index)
+	}
+}
+
+// own marks an index the scope does not own yet as owned.
+func (s *BufferUsageScope) own(index TrackerIndex) {
 	s.metadata.SetOwned(index, true)
+	s.used = append(s.used, index)
+}
+
+// sortedUsed returns the indices the scope owns in ascending order, the
+// order a walk over the whole state vector visited them in.
+func (s *BufferUsageScope) sortedUsed() []TrackerIndex {
+	slices.Sort(s.used)
+	return s.used
 }
 
 // GetUsage returns the current usage in this scope.
@@ -325,17 +333,18 @@ func (s *BufferUsageScope) IsUsed(index TrackerIndex) bool {
 	return int(index) < len(s.states) && s.metadata.IsOwned(index)
 }
 
-// Clear resets the scope for reuse.
+// Clear resets the scope for reuse. Only the indices the scope used are
+// visited; their states are overwritten when they are used again.
 func (s *BufferUsageScope) Clear() {
-	s.states = s.states[:0]
-	s.metadata.Clear()
+	for _, index := range s.used {
+		s.metadata.SetOwned(index, false)
+	}
+	s.used = s.used[:0]
 }
 
 // ensureSize grows the state vector if needed.
 func (s *BufferUsageScope) ensureSize(size int) {
-	for len(s.states) < size {
-		s.states = append(s.states, BufferState{})
-	}
+	s.states = growZeroed(s.states, size)
 }
 
 // PendingTransition represents a state transition that needs a barrier.
@@ -402,9 +411,7 @@ func NewResourceMetadata() ResourceMetadata {
 
 // SetOwned marks a resource as owned/not owned.
 func (m *ResourceMetadata) SetOwned(index TrackerIndex, owned bool) {
-	for int(index) >= len(m.owned) {
-		m.owned = append(m.owned, false)
-	}
+	m.owned = growZeroed(m.owned, int(index)+1)
 
 	wasOwned := m.owned[index]
 	m.owned[index] = owned
@@ -436,4 +443,18 @@ func (m *ResourceMetadata) Clear() {
 		m.owned[i] = false
 	}
 	m.count = 0
+}
+
+// growZeroed returns s grown to length size if it is shorter, the new
+// elements zeroed, in one step: growing to a high tracker index one element
+// at a time looped once per index and copied the vector once per capacity
+// doubling.
+func growZeroed[T any](s []T, size int) []T {
+	n := len(s)
+	if size <= n {
+		return s
+	}
+	s = slices.Grow(s, size-n)[:size]
+	clear(s[n:])
+	return s
 }
