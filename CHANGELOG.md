@@ -16,12 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `spirv.Parse` keeping the coordinate space, then validation: Metal and GLES lower any SPIR-V source, DX12 those
   that start with the SPIR-V magic number and keeps taking other words as pre-compiled bytecode; on the DXIL path
   a SPIR-V module's shader cache source is its bytes. Vulkan and the software backend keep running the words.
-  Tests: `TestSPIRVModuleRender` (uniform visible to both stages and to the vertex stage alone) and
-  `TestSPIRVModuleCompute` on every backend, plus GPU-less `shaderir` tests.
+  Tests cover Vulkan, Metal, DirectX 12 (FXC and DXIL), OpenGL ES and Software — `TestSPIRVModuleRender` (uniform
+  visible to both stages and to the vertex stage alone) and `TestSPIRVModuleCompute` — plus GPU-less `shaderir`
+  tests.
 
 ### Changed
 
-- **Dependency: naga v0.22.10** (bumped in #523). Brings the MSL fixes of #290, #291 and #292 — an MSL entry
+- **Dependency: naga v0.22.10** (bumped in #523). Brings the MSL fixes of gogpu/naga#290, gogpu/naga#291 and gogpu/naga#292 — an MSL entry
   point takes only the globals it names or refers to (needed for a module whose uniform only the vertex stage
   sees), scalar `distance`/`length` written as `metal::abs`, and fixed-size array elements padded to the array's
   stride.
