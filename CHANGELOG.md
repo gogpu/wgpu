@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.13] - 2026-12-17
+
+### Added
+
+- **SPIR-V shader modules on Metal, GLES and DX12** (#523, by @samyfodil). Metal, GLES and DX12 compile from
+  naga IR, which core gave them for a WGSL module only, so a SPIR-V module failed at pipeline creation: Metal
+  reported "shader module has no WGSL source", GLES "shader source has no WGSL code", and DX12 stored the words
+  as pre-compiled bytecode. `shaderir.LowerDescriptor` now lowers a SPIR-V source with `shaderir.LowerSPIRV` —
+  `spirv.Parse` keeping the coordinate space, then validation: Metal and GLES lower any SPIR-V source, DX12 those
+  that start with the SPIR-V magic number and keeps taking other words as pre-compiled bytecode; on the DXIL path
+  a SPIR-V module's shader cache source is its bytes. Vulkan and the software backend keep running the words.
+  Tests cover Vulkan, Metal, DirectX 12 (FXC and DXIL), OpenGL ES and Software — `TestSPIRVModuleRender` (uniform
+  visible to both stages and to the vertex stage alone) and `TestSPIRVModuleCompute` — plus GPU-less `shaderir`
+  tests.
+
+### Changed
+
+- **Dependency: naga v0.22.10** (bumped in #523). Brings the MSL fixes of gogpu/naga#290, gogpu/naga#291 and gogpu/naga#292 — an MSL entry
+  point takes only the globals it names or refers to (needed for a module whose uniform only the vertex stage
+  sees), scalar `distance`/`length` written as `metal::abs`, and fixed-size array elements padded to the array's
+  stride.
+
+### Fixed
+
+- **Metal: keep queue order for writes into host-writable textures** (#522, by @samyfodil). A write into a
+  host-writable texture (Metal Shared storage on Apple Silicon) went straight to the texture through
+  `replaceRegion`, ahead of the work submitted before it, so a render pass that cleared the texture, as its first
+  use often does, ran after the write and left it zero; a copy already waiting in the staging belt landed after
+  it too. The direct write is now taken only when nothing before it can still reach the texture: no copy waits in
+  the belt and the GPU has completed every submission; otherwise the write goes through the belt like any other,
+  ordered as WebGPU orders queue operations. The Metal completion tracking is fail-closed for this path: the
+  completion handler is registered before any command buffer is committed, and if its block cannot be created
+  `Submit` commits nothing and returns an error — the frame slot goes back, the submission index is not spent,
+  and each command buffer keeps its budget unit until it is destroyed.
+
 ## [0.35.12] - 2026-12-16
 
 ### Changed

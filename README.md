@@ -34,7 +34,7 @@
 | **Backends** | Vulkan, Metal, DirectX 12, OpenGL ES, Software, **Browser WebGPU**, **Rust FFI** |
 | **Platforms** | Windows, Linux, macOS, **Browser (WASM)**, **Android/arm64 (preview)**; iOS untested |
 | **API** | Follows the W3C WebGPU specification |
-| **Shaders** | WGSL via gogpu/naga compiler (SPIR-V, HLSL, MSL, GLSL, DXIL) |
+| **Shaders** | WGSL via gogpu/naga compiler (SPIR-V, HLSL, MSL, GLSL, DXIL); SPIR-V shader modules on Vulkan, Metal, DirectX 12, OpenGL ES and Software |
 | **Compute** | Compute shaders and GPU→CPU readback on every native backend (software: see its known gaps below) |
 | **Present** | Damage-aware presentation — compositor dirty rects |
 | **Ray Tracing** | Not usable yet: HAL code only, no public API, not run on a GPU. Public inline ray queries are planned, Vulkan first ([status](docs/RAY-TRACING.md), [#369](https://github.com/gogpu/wgpu/issues/369)) |
