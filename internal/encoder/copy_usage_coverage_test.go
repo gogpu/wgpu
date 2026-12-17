@@ -50,7 +50,7 @@ func TestCopyUsageHelpersSkipUntrackedResources(t *testing.T) {
 	)
 	t.Cleanup(invalidCoreTexture.Destroy)
 
-	textures, err := prepareCopyTextureUsages([]copyTextureUsage{
+	textures, err := prepareCopyTextureUsages(nil, []copyTextureUsage{
 		{texture: nil, usage: track.TextureUsesCopySrc},
 		{texture: resource.NewTexture(nil, nil, gputypes.TextureFormatRGBA8Unorm, nil, nil), usage: track.TextureUsesCopySrc},
 		{texture: resource.NewTexture(nil, nil, gputypes.TextureFormatRGBA8Unorm, nil, &core.Texture{}), usage: track.TextureUsesCopySrc},
@@ -65,7 +65,7 @@ func TestCopyUsageHelpersSkipUntrackedResources(t *testing.T) {
 
 	invalidCoreBuffer := core.NewBuffer(nil, nil, gputypes.BufferUsageCopySrc, 4, "invalid-tracking")
 	t.Cleanup(invalidCoreBuffer.Destroy)
-	buffers, err := prepareCopyBufferUsages([]copyBufferUsage{
+	buffers, err := prepareCopyBufferUsages(nil, []copyBufferUsage{
 		{buffer: nil, usage: track.BufferUsesCopySrc},
 		{buffer: resource.NewBufferFromCore(nil), usage: track.BufferUsesCopySrc},
 		{buffer: resource.NewBufferFromCore(&core.Buffer{}), usage: track.BufferUsesCopySrc},
@@ -91,7 +91,7 @@ func TestCopyUsageScopeIsPerCommand(t *testing.T) {
 	buffer := newTrackedBuffer(t, device, view, "per-command-buffer")
 	t.Cleanup(buffer.Release)
 
-	textures, err := prepareCopyTextureUsages([]copyTextureUsage{
+	textures, err := prepareCopyTextureUsages(nil, []copyTextureUsage{
 		{texture: texture, usage: track.TextureUsesCopySrc},
 		{texture: texture, usage: track.TextureUsesResource},
 	})
@@ -101,7 +101,7 @@ func TestCopyUsageScopeIsPerCommand(t *testing.T) {
 	if len(textures) != 1 || textures[0].usage != track.TextureUsesCopySrc|track.TextureUsesResource {
 		t.Fatalf("prepared texture roles = %+v, want one CopySrc|Resource entry", textures)
 	}
-	_, err = prepareCopyTextureUsages([]copyTextureUsage{
+	_, err = prepareCopyTextureUsages(nil, []copyTextureUsage{
 		{texture: texture, usage: track.TextureUsesCopySrc},
 		{texture: texture, usage: track.TextureUsesCopyDst},
 	})
@@ -113,7 +113,7 @@ func TestCopyUsageScopeIsPerCommand(t *testing.T) {
 		t.Errorf("conflict label = %q, want the texture's, %q", textureConflict.Label, "per-command-texture")
 	}
 
-	buffers, err := prepareCopyBufferUsages([]copyBufferUsage{
+	buffers, err := prepareCopyBufferUsages(nil, []copyBufferUsage{
 		{buffer: buffer, usage: track.BufferUsesCopySrc},
 		{buffer: buffer, usage: track.BufferUsesUniform},
 	})
@@ -123,7 +123,7 @@ func TestCopyUsageScopeIsPerCommand(t *testing.T) {
 	if len(buffers) != 1 || buffers[0].usage != track.BufferUsesCopySrc|track.BufferUsesUniform {
 		t.Fatalf("prepared buffer roles = %+v, want one CopySrc|Uniform entry", buffers)
 	}
-	_, err = prepareCopyBufferUsages([]copyBufferUsage{
+	_, err = prepareCopyBufferUsages(nil, []copyBufferUsage{
 		{buffer: buffer, usage: track.BufferUsesCopySrc},
 		{buffer: buffer, usage: track.BufferUsesCopyDst},
 	})

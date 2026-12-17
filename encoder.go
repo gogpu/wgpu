@@ -56,13 +56,15 @@ func (e *CommandEncoder) CopyBufferToBuffer(src *Buffer, srcOffset uint64, dst *
 // CopyTextureToBuffer copies data from a texture to a buffer.
 // This is used for GPU-to-CPU readback of rendered content.
 func (e *CommandEncoder) CopyTextureToBuffer(src *Texture, dst *Buffer, regions []BufferTextureCopy) {
-	e.impl.CopyTextureToBuffer(encoderTexture(src), encoderBuffer(dst), encoderBufferTextureCopies(regions))
+	var storage [copyRegionsOnStack]encoder.BufferTextureCopy
+	e.impl.CopyTextureToBuffer(encoderTexture(src), encoderBuffer(dst), encoderBufferTextureCopies(storage[:0], regions))
 }
 
 // CopyTextureToTexture copies data between textures using DMA hardware copy.
 // WebGPU spec: GPUCommandEncoder.copyTextureToTexture()
 func (e *CommandEncoder) CopyTextureToTexture(src, dst *Texture, regions []TextureCopy) {
-	e.impl.CopyTextureToTexture(encoderTexture(src), encoderTexture(dst), encoderTextureCopies(regions))
+	var storage [copyRegionsOnStack]encoder.TextureCopy
+	e.impl.CopyTextureToTexture(encoderTexture(src), encoderTexture(dst), encoderTextureCopies(storage[:0], regions))
 }
 
 // TransitionTextures records explicit texture barriers.
@@ -87,7 +89,8 @@ func (e *CommandEncoder) TransitionTextures(barriers []TextureBarrier) {
 // CopyBufferToTexture copies data from a buffer to a texture.
 // WebGPU spec: GPUCommandEncoder.copyBufferToTexture.
 func (e *CommandEncoder) CopyBufferToTexture(src *Buffer, dst *Texture, regions []BufferTextureCopy) {
-	e.impl.CopyBufferToTexture(encoderBuffer(src), encoderTexture(dst), encoderBufferTextureCopies(regions))
+	var storage [copyRegionsOnStack]encoder.BufferTextureCopy
+	e.impl.CopyBufferToTexture(encoderBuffer(src), encoderTexture(dst), encoderBufferTextureCopies(storage[:0], regions))
 }
 
 // ClearBuffer clears a buffer region to zero.

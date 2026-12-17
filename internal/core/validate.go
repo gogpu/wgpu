@@ -932,27 +932,27 @@ func ValidateBindGroupDescriptor(
 	// BG3: Each entry binding must exist in layout, and no duplicates.
 	// Rust: wgpu-core device/resource.rs:3135-3138 — MissingBindingDeclaration
 	// Rust: wgpu-core device/resource.rs:3275-3278 — DuplicateBinding
-	//
-	// Build a map of layout entries by binding number for O(1) lookup.
-	layoutByBinding := make(map[uint32]*gputypes.BindGroupLayoutEntry, len(layoutEntries))
-	for i := range layoutEntries {
-		layoutByBinding[layoutEntries[i].Binding] = &layoutEntries[i]
-	}
+	layoutByBinding := newLayoutEntryFinder(layoutEntries)
 
-	seen := make(map[uint32]bool, len(desc.Entries))
-	for _, entry := range desc.Entries {
+	var seen map[uint32]bool // only for groups too large for a linear search
+	if len(desc.Entries) > linearBindingSearchMax {
+		seen = make(map[uint32]bool, len(desc.Entries))
+	}
+	for i, entry := range desc.Entries {
 		// Check duplicate binding numbers in descriptor entries.
-		if seen[entry.Binding] {
+		if bindingSeen(seen, desc.Entries[:i], entry.Binding) {
 			return &CreateBindGroupError{
 				Kind:    CreateBindGroupErrorDuplicateBinding,
 				Label:   desc.Label,
 				Binding: entry.Binding,
 			}
 		}
-		seen[entry.Binding] = true
+		if seen != nil {
+			seen[entry.Binding] = true
+		}
 
 		// Check that each entry binding has a corresponding declaration in the layout.
-		if _, ok := layoutByBinding[entry.Binding]; !ok {
+		if layoutByBinding.find(entry.Binding) == nil {
 			return &CreateBindGroupError{
 				Kind:    CreateBindGroupErrorMissingBindingDeclaration,
 				Label:   desc.Label,
@@ -971,6 +971,59 @@ func ValidateBindGroupDescriptor(
 	return validateFloat32FilterableBindings(layoutEntries, samplerInfos, textureInfos, features)
 }
 
+// linearBindingSearchMax is the largest bind group, in entries, whose
+// entries are looked up by binding number with a linear search. Typical
+// groups have a handful of entries, and a search through them is cheaper
+// than building a map; larger groups (up to MaxBindingsPerBindGroup) keep
+// the map.
+const linearBindingSearchMax = 32
+
+// layoutEntryFinder finds a bind group layout entry by binding number. When
+// two entries share a binding, the last one wins, as in a map built in
+// order.
+type layoutEntryFinder struct {
+	entries   []gputypes.BindGroupLayoutEntry
+	byBinding map[uint32]*gputypes.BindGroupLayoutEntry
+}
+
+func newLayoutEntryFinder(entries []gputypes.BindGroupLayoutEntry) layoutEntryFinder {
+	f := layoutEntryFinder{entries: entries}
+	if len(entries) > linearBindingSearchMax {
+		f.byBinding = make(map[uint32]*gputypes.BindGroupLayoutEntry, len(entries))
+		for i := range entries {
+			f.byBinding[entries[i].Binding] = &entries[i]
+		}
+	}
+	return f
+}
+
+// find returns the layout entry of binding, or nil.
+func (f layoutEntryFinder) find(binding uint32) *gputypes.BindGroupLayoutEntry {
+	if f.byBinding != nil {
+		return f.byBinding[binding]
+	}
+	for i := len(f.entries) - 1; i >= 0; i-- {
+		if f.entries[i].Binding == binding {
+			return &f.entries[i]
+		}
+	}
+	return nil
+}
+
+// bindingSeen reports whether binding is in seen, or, without a map, in one
+// of the earlier entries.
+func bindingSeen(seen map[uint32]bool, earlier []gputypes.BindGroupEntry, binding uint32) bool {
+	if seen != nil {
+		return seen[binding]
+	}
+	for i := range earlier {
+		if earlier[i].Binding == binding {
+			return true
+		}
+	}
+	return false
+}
+
 // validateBindGroupBufferEntries validates each buffer binding entry against its
 // layout declaration and device limits. Checks usage compatibility, offset alignment,
 // binding size limits, bounds overflow, zero-size, and storage 4-byte alignment.
@@ -978,13 +1031,13 @@ func ValidateBindGroupDescriptor(
 // Rust reference: wgpu-core device/resource.rs:2747-2834
 func validateBindGroupBufferEntries(
 	label string,
-	layoutByBinding map[uint32]*gputypes.BindGroupLayoutEntry,
+	layoutByBinding layoutEntryFinder,
 	bufferInfos []BindGroupBufferInfo,
 	limits gputypes.Limits,
 ) error {
 	for _, info := range bufferInfos {
-		layoutEntry, ok := layoutByBinding[info.Binding]
-		if !ok || layoutEntry.Buffer == nil {
+		layoutEntry := layoutByBinding.find(info.Binding)
+		if layoutEntry == nil || layoutEntry.Buffer == nil {
 			// No buffer layout declaration for this binding -- skip.
 			// (This would be caught by resource type mismatch validation, not buffer validation.)
 			continue

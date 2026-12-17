@@ -5,6 +5,7 @@ package resource
 import (
 	"bytes"
 	"encoding/binary"
+	"sync"
 	"sync/atomic"
 
 	"github.com/gogpu/naga/ir"
@@ -40,6 +41,19 @@ type ShaderModule struct {
 	// A pointer, like irInfo, so ShaderModule stays comparable; nil for a
 	// WGSL module.
 	spirvWorkgroups *spirvWorkgroups
+	// bindingSizes caches BindingSizes per entry point of irModule, which
+	// never changes after creation (naga's backends and ProcessOverrides do
+	// not modify their input). A pointer, like irInfo, so ShaderModule stays
+	// comparable; nil exactly when irModule is, with one element per entry
+	// point of irInfo.
+	bindingSizes *[]entryPointBindingSizes
+}
+
+// entryPointBindingSizes is the cached BindingSizes of one entry point,
+// computed by the first pipeline that names it.
+type entryPointBindingSizes struct {
+	once  sync.Once
+	sizes map[ir.ResourceBinding]uint64
 }
 
 // spirvWorkgroups maps a compute entry point's name to its LocalSize.
@@ -120,10 +134,16 @@ func spirvString(words []uint32) string {
 // only when irModule is non-nil (a SPIR-V module has neither).
 func NewShaderModule(halModule hal.ShaderModule, device core.DeviceView, irModule *ir.Module, info valid.ModuleInfo) *ShaderModule {
 	var infoPtr *valid.ModuleInfo
+	var bindingSizes *[]entryPointBindingSizes
 	if irModule != nil {
 		infoPtr = &info
+		cache := make([]entryPointBindingSizes, len(info.EntryPoints))
+		bindingSizes = &cache
 	}
-	return &ShaderModule{hal: halModule, device: device, irModule: irModule, irInfo: infoPtr, released: new(atomic.Bool)}
+	return &ShaderModule{
+		hal: halModule, device: device, irModule: irModule, irInfo: infoPtr,
+		bindingSizes: bindingSizes, released: new(atomic.Bool),
+	}
 }
 
 // HAL returns the HAL shader module, or nil.
@@ -223,12 +243,21 @@ func (m *ShaderModule) SpecializedEntryPoint(stage ir.ShaderStage, name string, 
 // (wgpu-core/src/validation.rs): two globals of a module may share a binding
 // when no entry point uses both, and only the one this entry point uses
 // sets the size.
+//
+// The sizes are computed once per entry point and shared by every pipeline
+// that names it: the caller must not modify the map.
 func (m *ShaderModule) BindingSizes(stage ir.ShaderStage, entryPoint string) map[ir.ResourceBinding]uint64 {
 	i := m.entryPointIndex(stage, entryPoint)
 	if i < 0 || i >= len(m.irInfo.EntryPoints) {
 		return nil
 	}
-	return extractShaderBindingSizes(m.irModule, m.irInfo.EntryPoints[i].GlobalUses)
+	// NewShaderModule, the only way to set irModule, sizes the cache to
+	// irInfo's entry points, and neither changes afterwards.
+	cached := &(*m.bindingSizes)[i]
+	cached.once.Do(func() {
+		cached.sizes = extractShaderBindingSizes(m.irModule, m.irInfo.EntryPoints[i].GlobalUses)
+	})
+	return cached.sizes
 }
 
 // extractShaderBindingSizes extracts the minimum buffer binding sizes of

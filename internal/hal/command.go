@@ -38,6 +38,11 @@ type CommandEncoder interface {
 
 	// TransitionBuffers transitions buffer states for synchronization.
 	// This is required on some backends (Vulkan, DX12) but no-op on others (Metal).
+	//
+	// The barrier and region slices of TransitionBuffers, TransitionTextures
+	// and the Copy methods belong to the caller and are valid only during
+	// the call: the caller reuses them for its next command. A backend that
+	// records the command for later must copy what it needs.
 	TransitionBuffers(barriers []BufferBarrier)
 
 	// TransitionTextures transitions texture states for synchronization.

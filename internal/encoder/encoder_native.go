@@ -69,6 +69,22 @@ type CommandEncoder struct {
 	// references a released resource (VAL-A6); the commands' own references
 	// keep them alive until the GPU is done.
 	internal []stencilblit.Releasable
+
+	// copyScratch holds the lists the copy commands hand to the HAL encoder.
+	// The HAL reads them during the call and keeps none of them (every
+	// backend converts or copies what it records), so each copy reuses them
+	// instead of allocating its own.
+	copyScratch copyScratch
+}
+
+// copyScratch is the reusable storage of CommandEncoder's copy commands.
+type copyScratch struct {
+	textureTransitions []track.TexturePendingTransition
+	textureBarriers    []hal.TextureBarrier
+	bufferBarriers     []hal.BufferBarrier
+	bufferCopy         [1]hal.BufferCopy
+	bufferTexture      []hal.BufferTextureCopy
+	textureTexture     []hal.TextureCopy
 }
 
 // CommandEncoderInit carries what the device has already built when it creates
@@ -159,9 +175,11 @@ func (e *CommandEncoder) SetError(err error) {
 
 // locked reports whether a pass of the encoder is open. A command recorded on
 // the encoder itself then invalidates it and records nothing
-// (core.CoreCommandEncoder.RequireUnlocked).
-func (e *CommandEncoder) locked(op string) bool {
-	return e.core != nil && !e.core.RequireUnlocked("CommandEncoder."+op)
+// (core.CoreCommandEncoder.RequireUnlocked). operation is the command's full
+// name ("CommandEncoder.CopyBufferToBuffer"), a constant at every call so the
+// check builds no string.
+func (e *CommandEncoder) locked(operation string) bool {
+	return e.core != nil && !e.core.RequireUnlocked(operation)
 }
 
 // TrackRef Clone()'s a ResourceRef and accumulates it for transfer to the
@@ -195,6 +213,20 @@ func (e *CommandEncoder) TrackBuffer(buf *resource.Buffer) {
 		e.usedBuffers = make(map[*resource.Buffer]struct{})
 	}
 	e.usedBuffers[buf] = struct{}{}
+}
+
+// trackCopyBuffer records a buffer a copy command uses for submit-time
+// validation (VAL-A6) and, the first time, clones its reference so it stays
+// alive until the command buffer's submission completes, as trackTexture
+// does for textures. Every path that adds a buffer to usedBuffers also clones
+// its reference into this encoder, so a buffer already there needs no second
+// reference.
+func (e *CommandEncoder) trackCopyBuffer(buf *resource.Buffer) {
+	if _, seen := e.usedBuffers[buf]; seen {
+		return
+	}
+	e.TrackRef(buf.CoreBuffer().Ref)
+	e.TrackBuffer(buf)
 }
 
 // trackTexture records a texture reference for submit-time validation (VAL-A6)
@@ -266,18 +298,26 @@ func (e *CommandEncoder) recordCopyUsages(raw hal.CommandEncoder, textures []cop
 	if e.core == nil {
 		return true
 	}
-	preparedTextures, err := prepareCopyTextureUsages(textures)
+	// A copy names at most two textures and two buffers: the prepared
+	// usages stay on the stack.
+	var textureStorage [2]preparedCopyTextureUsage
+	var bufferStorage [2]preparedCopyBufferUsage
+	preparedTextures, err := prepareCopyTextureUsages(textureStorage[:0], textures)
 	if err != nil {
 		e.SetError(fmt.Errorf("wgpu: texture usage conflict: %w", err))
 		return false
 	}
-	preparedBuffers, err := prepareCopyBufferUsages(buffers)
+	preparedBuffers, err := prepareCopyBufferUsages(bufferStorage[:0], buffers)
 	if err != nil {
 		e.SetError(fmt.Errorf("wgpu: buffer usage conflict: %w", err))
 		return false
 	}
-	e.transitionCopyTextures(raw, preparedTextures)
-	e.transitionCopyBuffers(raw, preparedBuffers)
+	if len(preparedTextures) > 0 {
+		e.transitionCopyTextures(raw, preparedTextures)
+	}
+	if len(preparedBuffers) > 0 {
+		e.transitionCopyBuffers(raw, preparedBuffers)
+	}
 	return true
 }
 
@@ -288,10 +328,11 @@ func (e *CommandEncoder) transitionCopyTextures(raw hal.CommandEncoder, requests
 	if tracker == nil {
 		return
 	}
-	var barriers []hal.TextureBarrier
-	var transitionStorage [2]track.TexturePendingTransition
+	scratch := &e.copyScratch
+	barriers := scratch.textureBarriers[:0]
 	for _, request := range requests {
-		transitions := tracker.AppendSingle(transitionStorage[:0], request.index, track.TextureSelector{}, request.usage)
+		transitions := tracker.AppendSingle(scratch.textureTransitions[:0], request.index, track.TextureSelector{}, request.usage)
+		scratch.textureTransitions = transitions
 		if len(transitions) == 0 {
 			continue
 		}
@@ -304,6 +345,8 @@ func (e *CommandEncoder) transitionCopyTextures(raw hal.CommandEncoder, requests
 	if len(barriers) > 0 && raw != nil {
 		raw.TransitionTextures(barriers)
 	}
+	clear(barriers) // keep no HAL texture alive through the scratch
+	scratch.textureBarriers = barriers[:0]
 }
 
 // transitionCopyBuffers applies a copy command's buffer usages to the command
@@ -313,7 +356,7 @@ func (e *CommandEncoder) transitionCopyBuffers(raw hal.CommandEncoder, requests 
 	if tracker == nil {
 		return
 	}
-	var barriers []hal.BufferBarrier
+	barriers := e.copyScratch.bufferBarriers[:0]
 	for _, request := range requests {
 		transition, needed := tracker.SetSingle(request.index, request.usage)
 		if !needed {
@@ -326,6 +369,8 @@ func (e *CommandEncoder) transitionCopyBuffers(raw hal.CommandEncoder, requests 
 	if len(barriers) > 0 && raw != nil {
 		raw.TransitionBuffers(barriers)
 	}
+	clear(barriers) // keep no HAL buffer alive through the scratch
+	e.copyScratch.bufferBarriers = barriers[:0]
 }
 
 // RenderPassStart is what BeginRenderPass hands to the public pass wrapper:
@@ -441,7 +486,7 @@ func (e *CommandEncoder) BeginComputePass(desc *ComputePassDescriptor) (*Compute
 
 // CopyBufferToBuffer copies data between buffers.
 func (e *CommandEncoder) CopyBufferToBuffer(src *resource.Buffer, srcOffset uint64, dst *resource.Buffer, dstOffset uint64, size uint64) {
-	if e.released || e.locked("CopyBufferToBuffer") {
+	if e.released || e.locked("CommandEncoder.CopyBufferToBuffer") {
 		return
 	}
 	if src == nil {
@@ -482,19 +527,17 @@ func (e *CommandEncoder) CopyBufferToBuffer(src *resource.Buffer, srcOffset uint
 	}) {
 		return
 	}
-	e.TrackRef(src.CoreBuffer().Ref)
-	e.TrackRef(dst.CoreBuffer().Ref)
-	e.TrackBuffer(src)
-	e.TrackBuffer(dst)
-	raw.CopyBufferToBuffer(halSrc, halDst, []hal.BufferCopy{
-		{SrcOffset: srcOffset, DstOffset: dstOffset, Size: size},
-	})
+	e.trackCopyBuffer(src)
+	e.trackCopyBuffer(dst)
+	region := e.copyScratch.bufferCopy[:]
+	region[0] = hal.BufferCopy{SrcOffset: srcOffset, DstOffset: dstOffset, Size: size}
+	raw.CopyBufferToBuffer(halSrc, halDst, region)
 }
 
 // CopyTextureToBuffer copies data from a texture to a buffer.
 // This is used for GPU-to-CPU readback of rendered content.
 func (e *CommandEncoder) CopyTextureToBuffer(src *resource.Texture, dst *resource.Buffer, regions []BufferTextureCopy) {
-	if e.released || e.locked("CopyTextureToBuffer") {
+	if e.released || e.locked("CommandEncoder.CopyTextureToBuffer") {
 		return
 	}
 	if src == nil {
@@ -544,19 +587,19 @@ func (e *CommandEncoder) CopyTextureToBuffer(src *resource.Texture, dst *resourc
 		}
 	}
 	e.trackTexture(src)
-	e.TrackBuffer(dst)
-	e.TrackRef(dst.CoreBuffer().Ref)
-	halRegions := make([]hal.BufferTextureCopy, len(regions))
-	for i, r := range regions {
-		halRegions[i] = r.toHAL()
+	e.trackCopyBuffer(dst)
+	halRegions := e.copyScratch.bufferTexture[:0]
+	for _, r := range regions {
+		halRegions = append(halRegions, r.toHAL())
 	}
 	raw.CopyTextureToBuffer(halSrc, halDst, halRegions)
+	e.copyScratch.bufferTexture = clearRegions(halRegions)
 }
 
 // CopyTextureToTexture copies data between textures using DMA hardware copy.
 // WebGPU spec: GPUCommandEncoder.copyTextureToTexture()
 func (e *CommandEncoder) CopyTextureToTexture(src, dst *resource.Texture, regions []TextureCopy) {
-	if e.released || e.locked("CopyTextureToTexture") {
+	if e.released || e.locked("CommandEncoder.CopyTextureToTexture") {
 		return
 	}
 	if src == nil {
@@ -607,11 +650,12 @@ func (e *CommandEncoder) CopyTextureToTexture(src, dst *resource.Texture, region
 	}
 	e.trackTexture(src)
 	e.trackTexture(dst)
-	halRegions := make([]hal.TextureCopy, len(regions))
-	for i, r := range regions {
-		halRegions[i] = r.toHAL()
+	halRegions := e.copyScratch.textureTexture[:0]
+	for _, r := range regions {
+		halRegions = append(halRegions, r.toHAL())
 	}
 	raw.CopyTextureToTexture(halSrc, halDst, halRegions)
+	e.copyScratch.textureTexture = clearRegions(halRegions)
 }
 
 // TransitionTextures records explicit texture barriers.
@@ -623,7 +667,7 @@ func (e *CommandEncoder) CopyTextureToTexture(src, dst *resource.Texture, region
 // transition from the barrier's NewUsage instead of repeating it.
 // On Metal, GLES, and software backends the barrier itself is a no-op.
 func (e *CommandEncoder) TransitionTextures(barriers []TextureBarrier) {
-	if e.released || e.locked("TransitionTextures") {
+	if e.released || e.locked("CommandEncoder.TransitionTextures") {
 		return
 	}
 	raw := e.core.RawEncoder()
@@ -683,7 +727,7 @@ func rangeWithin(base, count, total uint32) bool {
 // CopyBufferToTexture copies data from a buffer to a texture.
 // WebGPU spec: GPUCommandEncoder.copyBufferToTexture.
 func (e *CommandEncoder) CopyBufferToTexture(src *resource.Buffer, dst *resource.Texture, regions []BufferTextureCopy) {
-	if e.released || e.locked("CopyBufferToTexture") {
+	if e.released || e.locked("CommandEncoder.CopyBufferToTexture") {
 		return
 	}
 	if src == nil {
@@ -766,11 +810,10 @@ func (e *CommandEncoder) recordBufferToTexture(src *resource.Buffer, halSrc hal.
 		return false
 	}
 	e.trackTexture(dst)
-	e.TrackBuffer(src)
-	e.TrackRef(src.CoreBuffer().Ref)
-	halRegions := make([]hal.BufferTextureCopy, len(regions))
-	for i, r := range regions {
-		halRegions[i] = hal.BufferTextureCopy{
+	e.trackCopyBuffer(src)
+	halRegions := e.copyScratch.bufferTexture[:0]
+	for _, r := range regions {
+		halRegions = append(halRegions, hal.BufferTextureCopy{
 			BufferLayout: hal.ImageDataLayout{
 				Offset:       r.BufferLayout.Offset,
 				BytesPerRow:  r.BufferLayout.BytesPerRow,
@@ -783,9 +826,10 @@ func (e *CommandEncoder) recordBufferToTexture(src *resource.Buffer, halSrc hal.
 				Aspect:   r.TextureBase.Aspect,
 			},
 			Size: hal.Extent3D(r.Size),
-		}
+		})
 	}
 	raw.CopyBufferToTexture(halSrc, halDst, halRegions)
+	e.copyScratch.bufferTexture = clearRegions(halRegions)
 	return true
 }
 
@@ -808,7 +852,7 @@ func (e *CommandEncoder) trackTextureView(view *resource.TextureView) {
 // Validation follows Rust wgpu-core command/clear.rs clear_buffer and the
 // W3C clearBuffer valid usage list; failures are *core.ClearError from Finish.
 func (e *CommandEncoder) ClearBuffer(buffer *resource.Buffer, offset, size uint64) {
-	if e.released || e.locked("ClearBuffer") {
+	if e.released || e.locked("CommandEncoder.ClearBuffer") {
 		return
 	}
 	if buffer == nil {
@@ -837,14 +881,13 @@ func (e *CommandEncoder) ClearBuffer(buffer *resource.Buffer, offset, size uint6
 	if !e.recordCopyUsages(raw, nil, []copyBufferUsage{{buffer: buffer, usage: track.BufferUsesCopyDst}}) {
 		return
 	}
-	e.TrackRef(buffer.CoreBuffer().Ref)
-	e.TrackBuffer(buffer)
+	e.trackCopyBuffer(buffer)
 	raw.ClearBuffer(halBuffer, offset, size)
 }
 
 // ResolveQuerySet copies query results into a buffer.
 func (e *CommandEncoder) ResolveQuerySet(querySet *resource.QuerySet, firstQuery, queryCount uint32, dst *resource.Buffer, dstOffset uint64) {
-	if e.released || e.locked("ResolveQuerySet") {
+	if e.released || e.locked("CommandEncoder.ResolveQuerySet") {
 		return
 	}
 
@@ -883,8 +926,7 @@ func (e *CommandEncoder) ResolveQuerySet(querySet *resource.QuerySet, firstQuery
 	if !e.recordCopyUsages(raw, nil, []copyBufferUsage{{buffer: dst, usage: track.BufferUsesCopyDst}}) {
 		return
 	}
-	e.TrackRef(dst.CoreBuffer().Ref)
-	e.TrackBuffer(dst)
+	e.trackCopyBuffer(dst)
 	e.trackQuerySet(querySet)
 
 	raw.ResolveQuerySet(halQuerySet, firstQuery, queryCount, halDestination, dstOffset)
@@ -1334,32 +1376,54 @@ func (e *CommandEncoder) validateTextureToTextureCopies(src, dst *resource.Textu
 // zero-size regions with the same rule, and the destination of the encoder
 // move cannot call a root helper.
 
+// clearRegions zeroes the regions a copy handed to the HAL, so the scratch
+// keeps no HAL resource alive, and returns them emptied for the next copy.
+func clearRegions[T any](regions []T) []T {
+	clear(regions)
+	return regions[:0]
+}
+
 // nonEmptyBufferTextureRegions drops the regions of zero size. Rust ignores
 // such a copy after its validation and before touching the tracker
 // (transfer.rs "Ignoring copy_* of size 0"); Vulkan rejects a zero extent.
 // skip is true when regions held copies and every one was empty: the whole
 // command is dropped. An empty region list is not a zero-size copy and is left
 // as it is (it still records its usages, so its resource conflicts surface).
+//
+// regions itself is returned when none is empty, the common case; the caller
+// only reads it.
 func nonEmptyBufferTextureRegions(regions []BufferTextureCopy) (kept []BufferTextureCopy, skip bool) {
-	kept = make([]BufferTextureCopy, 0, len(regions))
 	for i := range regions {
 		if !core.IsEmptyExtent(regions[i].Size) {
-			kept = append(kept, regions[i])
+			continue
 		}
+		kept = append(make([]BufferTextureCopy, 0, len(regions)-1), regions[:i]...)
+		for j := i + 1; j < len(regions); j++ {
+			if !core.IsEmptyExtent(regions[j].Size) {
+				kept = append(kept, regions[j])
+			}
+		}
+		return kept, len(kept) == 0
 	}
-	return kept, len(regions) > 0 && len(kept) == 0
+	return regions, false
 }
 
 // nonEmptyTextureCopyRegions is nonEmptyBufferTextureRegions for
 // texture-to-texture regions.
 func nonEmptyTextureCopyRegions(regions []TextureCopy) (kept []TextureCopy, skip bool) {
-	kept = make([]TextureCopy, 0, len(regions))
 	for i := range regions {
 		if !core.IsEmptyExtent(regions[i].Size) {
-			kept = append(kept, regions[i])
+			continue
 		}
+		kept = append(make([]TextureCopy, 0, len(regions)-1), regions[:i]...)
+		for j := i + 1; j < len(regions); j++ {
+			if !core.IsEmptyExtent(regions[j].Size) {
+				kept = append(kept, regions[j])
+			}
+		}
+		return kept, len(kept) == 0
 	}
-	return kept, len(regions) > 0 && len(kept) == 0
+	return regions, false
 }
 
 // validateBufferTextureCopies checks every region of a buffer-texture copy

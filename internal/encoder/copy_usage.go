@@ -9,6 +9,8 @@ package encoder
 // buffer tracker.
 
 import (
+	"slices"
+
 	"github.com/gogpu/wgpu/internal/core"
 	"github.com/gogpu/wgpu/internal/core/track"
 	"github.com/gogpu/wgpu/internal/resource"
@@ -39,13 +41,13 @@ type preparedCopyBufferUsage struct {
 }
 
 // prepareCopyBufferUsages builds the buffer part of one copy command's usage
-// scope: multiple roles of the same buffer are merged, and incompatible roles
-// (a buffer as both copy source and destination) are rejected.
+// scope, appending it to prepared: multiple roles of the same buffer are
+// merged, and incompatible roles (a buffer as both copy source and
+// destination) are rejected. A copy has at most two endpoints, so the merge
+// searches prepared linearly.
 //
 // Reference: wgpu-core command/transfer.rs SameSourceDestinationBuffer
-func prepareCopyBufferUsages(requests []copyBufferUsage) ([]preparedCopyBufferUsage, error) {
-	prepared := make([]preparedCopyBufferUsage, 0, len(requests))
-	positions := make(map[track.TrackerIndex]int, len(requests))
+func prepareCopyBufferUsages(prepared []preparedCopyBufferUsage, requests []copyBufferUsage) ([]preparedCopyBufferUsage, error) {
 	for _, request := range requests {
 		var cb *core.Buffer
 		if request.buffer != nil {
@@ -59,9 +61,8 @@ func prepareCopyBufferUsages(requests []copyBufferUsage) ([]preparedCopyBufferUs
 			continue
 		}
 		index := td.Index()
-		position, exists := positions[index]
-		if !exists {
-			positions[index] = len(prepared)
+		position := slices.IndexFunc(prepared, func(p preparedCopyBufferUsage) bool { return p.index == index })
+		if position < 0 {
 			prepared = append(prepared, preparedCopyBufferUsage{
 				buffer: request.buffer, index: index, usage: request.usage,
 			})
@@ -77,16 +78,14 @@ func prepareCopyBufferUsages(requests []copyBufferUsage) ([]preparedCopyBufferUs
 }
 
 // prepareCopyTextureUsages builds the texture part of one copy command's
-// usage scope: multiple roles of the same texture are merged, and incompatible
-// roles (a texture as both copy source and destination) are rejected.
-// Whole-texture granularity: a copy between disjoint subresources of one
-// texture, which WebGPU allows, is rejected as well until the trackers become
-// subresource-aware.
+// usage scope, appending it to prepared: multiple roles of the same texture
+// are merged, and incompatible roles (a texture as both copy source and
+// destination) are rejected. Whole-texture granularity: a copy between
+// disjoint subresources of one texture, which WebGPU allows, is rejected as
+// well until the trackers become subresource-aware.
 //
 // Reference: wgpu-core command/transfer.rs validate_copy_within_same_texture
-func prepareCopyTextureUsages(requests []copyTextureUsage) ([]preparedCopyTextureUsage, error) {
-	prepared := make([]preparedCopyTextureUsage, 0, len(requests))
-	positions := make(map[track.TrackerIndex]int, len(requests))
+func prepareCopyTextureUsages(prepared []preparedCopyTextureUsage, requests []copyTextureUsage) ([]preparedCopyTextureUsage, error) {
 	for _, request := range requests {
 		if request.texture == nil || request.texture.CoreTexture() == nil {
 			continue
@@ -96,9 +95,8 @@ func prepareCopyTextureUsages(requests []copyTextureUsage) ([]preparedCopyTextur
 			continue
 		}
 		index := td.Index()
-		position, exists := positions[index]
-		if !exists {
-			positions[index] = len(prepared)
+		position := slices.IndexFunc(prepared, func(p preparedCopyTextureUsage) bool { return p.index == index })
+		if position < 0 {
 			prepared = append(prepared, preparedCopyTextureUsage{
 				texture: request.texture, index: index, usage: request.usage,
 			})

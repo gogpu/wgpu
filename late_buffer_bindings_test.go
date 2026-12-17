@@ -3,6 +3,8 @@
 package wgpu
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/gogpu/naga/ir"
@@ -68,24 +70,56 @@ func TestExtractShaderBindingSizes(t *testing.T) {
 		{"ambiguous omitted name", ir.StageCompute, "", nil},
 		{"missing", ir.StageCompute, "nope", nil},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := module.BindingSizes(tt.stage, tt.entryPoint)
-			if tt.want == nil {
-				if got != nil {
-					t.Fatalf("sizes = %v, want nil", got)
-				}
-				return
-			}
-			if len(got) != len(tt.want) {
-				t.Fatalf("sizes = %v, want %v", got, tt.want)
-			}
-			for rb, size := range tt.want {
-				if got[rb] != size {
-					t.Errorf("binding %v size = %d, want %d (all: %v)", rb, got[rb], size, got)
-				}
-			}
-		})
+	// The second round reads the sizes cached per entry point by the first.
+	for round := 0; round < 2; round++ {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s/round%d", tt.name, round), func(t *testing.T) {
+				checkBindingSizes(t, module.BindingSizes(tt.stage, tt.entryPoint), tt.want)
+			})
+		}
+	}
+}
+
+// TestShaderBindingSizesConcurrent: pipelines created concurrently from one
+// module compute the cached sizes of an entry point once and all read the
+// same result (run with -race).
+func TestShaderBindingSizesConcurrent(t *testing.T) {
+	lowered, err := shaderir.Lower(sharedBindingWGSL)
+	if err != nil {
+		t.Fatalf("Lower: %v", err)
+	}
+	module := resource.NewShaderModule(nil, nil, lowered.IR, lowered.Info)
+	want := map[ir.ResourceBinding]uint64{{Group: 0, Binding: 0}: 16, {Group: 0, Binding: 1}: 64}
+	results := make([]map[ir.ResourceBinding]uint64, 16)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = module.BindingSizes(ir.StageCompute, "use_small")
+		}()
+	}
+	wg.Wait()
+	for _, got := range results {
+		checkBindingSizes(t, got, want)
+	}
+}
+
+func checkBindingSizes(t *testing.T, got, want map[ir.ResourceBinding]uint64) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Fatalf("sizes = %v, want nil", got)
+		}
+		return
+	}
+	if len(got) != len(want) {
+		t.Fatalf("sizes = %v, want %v", got, want)
+	}
+	for rb, size := range want {
+		if got[rb] != size {
+			t.Errorf("binding %v size = %d, want %d (all: %v)", rb, got[rb], size, got)
+		}
 	}
 }
 
