@@ -15,3 +15,9 @@
 # pull request and on every push to the default branch.
 #
 # No data rows yet: the first amendment lands together with the waiver growth it sanctions.
+2026-11-23	approved 2026-12-08 by the maintainer (wgpu#452)	raytracing_native.go	(*CommandEncoder).BuildAccelerationStructures	range	ray-query public API: root-side boundary conversion into the internal encoder form (same R5 class as CreateBindGroup's row)
+2026-11-23	approved 2026-12-08 by the maintainer (wgpu#452)	raytracing_native.go	(*CommandEncoder).BuildAccelerationStructures	range#2	ray-query public API: packages each public Tlas into the internal encoder TlasPackage
+2026-11-23	approved 2026-12-08 by the maintainer (wgpu#452)	raytracing_native.go	encoderBlasBuildEntry	range	ray-query public API: maps public BlasTriangleGeometry to the encoder form, unwrapping Buffer wrappers
+2026-11-23	approved 2026-12-08 by the maintainer (wgpu#452)	raytracing_native.go	encoderBlasBuildEntry	range#2	ray-query public API: maps public BlasAabbGeometry to the encoder form, unwrapping the Buffer wrapper
+2026-11-23	approved 2026-12-08 by the maintainer (wgpu#452)	raytracing_native.go	(*Tlas).buildPackage	range	ray-query public API: walks the public instance value slots and converts the non-empty ones at build time; each slot's BLAS was retained at SetInstance/SetAll, and the build only checks that reference
+2026-11-23	approved 2026-12-08 by the maintainer (wgpu#452)	raytracing_stub.go	rejectAccelerationStructureEntries	range	ray-query public API: rejects AS bind entries on the rust and browser builds, where the entries are root types
