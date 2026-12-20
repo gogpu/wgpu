@@ -63,7 +63,14 @@ func newSoftwareRayTracingTestDevice(t *testing.T, features gputypes.Features) *
 	if err != nil {
 		t.Fatalf("software Open: %v", err)
 	}
-	device := newDeviceFromHAL(open.Device, open.Queue, features, limits, "rt-software")
+	// The adapter carries the software HAL's downlevel capabilities, which
+	// pipeline creation checks (ComputeShaders).
+	coreAdapter := &core.Adapter{
+		Features:              features,
+		Limits:                limits,
+		DownlevelCapabilities: exposed.Capabilities.DownlevelCapabilities,
+	}
+	device := newDeviceFromHALAdapter(open.Device, open.Queue, coreAdapter, features, limits, "rt-software")
 	t.Cleanup(device.Release)
 	return device
 }
