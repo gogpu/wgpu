@@ -6,6 +6,7 @@
 package metal
 
 import (
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/gogpu/gputypes"
@@ -61,13 +62,28 @@ type Texture struct {
 	// (Apple Silicon UMA only). Shared textures support direct CPU writes via
 	// replaceRegion: and honor setPurgeableState(empty) for immediate OS reclaim.
 	isShared bool
+	// gpuWritten is set once a command encoder writes the texture: a copy
+	// destination, a render pass attachment or resolve target, or a storage
+	// texture. From then on the CPU no longer writes it with replaceRegion:
+	// on the Apple Paravirtual GPU of virtualized macOS (GitHub's macOS
+	// runners), a replaceRegion into a Shared texture the GPU has drawn into
+	// wipes what it drew in every other image of the texture, even after the
+	// GPU work has completed.
+	gpuWritten atomic.Bool
 }
 
-// IsHostWritable reports whether this texture was allocated with Shared storage,
-// meaning the CPU can write to it directly without a staging buffer or GPU blit.
-// Used by the queue's pending writes to bypass the staging belt on Apple
-// Silicon (UMA).
-func (t *Texture) IsHostWritable() bool { return t.isShared }
+// IsHostWritable reports whether the CPU can write this texture directly
+// without a staging buffer or GPU blit: it was allocated with Shared storage
+// and no GPU command has written it. Used by the queue's pending writes to
+// bypass the staging belt on Apple Silicon (UMA).
+func (t *Texture) IsHostWritable() bool { return t.isShared && !t.gpuWritten.Load() }
+
+// markGPUWritten records that a GPU command writes t (see gpuWritten).
+func (t *Texture) markGPUWritten() {
+	if t != nil {
+		t.gpuWritten.Store(true)
+	}
+}
 
 // CurrentUsage returns 0 — Metal has no explicit resource state tracking.
 func (t *Texture) CurrentUsage() gputypes.TextureUsage { return 0 }
@@ -89,6 +105,13 @@ type TextureView struct {
 	raw     ID // id<MTLTexture>
 	texture *Texture
 	device  *Device
+}
+
+// markGPUWritten records that a GPU command writes v's texture.
+func (v *TextureView) markGPUWritten() {
+	if v != nil {
+		v.texture.markGPUWritten()
+	}
 }
 
 // Destroy releases the texture view.
