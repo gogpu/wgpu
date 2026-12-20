@@ -121,7 +121,8 @@ func TestValidateWGSLShaderCapabilityGates(t *testing.T) {
 		{"f16 type", 0, gputypes.FeatureShaderF16, `enable f16;
 @group(0) @binding(0) var<storage, read_write> out: array<f16>;
 @compute @workgroup_size(1) fn main() { out[0] = 1.0h; }`},
-		{"f64 type", 0, gputypes.FeatureShaderFloat64, `@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+		{"f64 type", 0, gputypes.FeatureShaderFloat64, `enable wgpu_f64;
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
 var<private> x: f64;
 @compute @workgroup_size(1) fn main() { out[0] = u32(f32(x)); }`},
 		{"ray query", 0, gputypes.FeatureRayQuery, `enable wgpu_ray_query;
@@ -172,7 +173,8 @@ var<private> x: i64;
 // ShaderFloat64 is accepted with its IR.
 func TestValidateShaderModuleDescriptor_LowersWGSLOnce(t *testing.T) {
 	t.Parallel()
-	desc := &hal.ShaderModuleDescriptor{Source: hal.ShaderSource{WGSL: `@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+	desc := &hal.ShaderModuleDescriptor{Source: hal.ShaderSource{WGSL: `enable wgpu_f64;
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
 var<private> x: f64;
 @compute @workgroup_size(1) fn main() { out[0] = u32(f32(x)); }`}}
 	if err := ValidateShaderModuleDescriptor(desc, gputypes.Features(gputypes.FeatureShaderFloat64)); err != nil {

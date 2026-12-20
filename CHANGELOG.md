@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.14] - 2026-12-20
+
+### Changed
+
+- **Dependencies: naga v0.22.11 and webgpu v0.6.3** (dependency updates, PATCH; no public API change). naga
+  v0.22.11 makes WGSL `f64` and the `lf` literal suffix require `enable wgpu_f64;`, matching Rust naga's
+  `wgpu_f64` enable extension: a shader that used `f64` or `lf` with no enable was accepted before and is now
+  rejected, and a shader that enabled `wgpu_f64` was rejected as an unknown extension before and now compiles.
+  **Migration:** add `enable wgpu_f64;` at the top of any WGSL shader that uses `f64` or `lf`. webgpu v0.6.3
+  raises its `golang.org/x/sys` requirement to v0.51.0 (the `-tags rust` build only; its `go.mod` requires Go
+  1.26.0, covered by wgpu's Go 1.27 floor), which raises wgpu's own `golang.org/x/sys` pin from v0.47.0 to
+  v0.51.0 through module graph selection; the Go floor stays 1.27.
+
 ## [0.35.13] - 2026-12-17
 
 ### Added
