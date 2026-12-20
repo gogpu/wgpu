@@ -95,6 +95,17 @@ var rtInstances = []hal.TlasInstance{
 	{Transform: [12]float32{1, 0, 0, 2, 0, 1, 0, 0.5, 0, 0, 1, 2}, Mask: 0xFF},
 }
 
+// rtDeviceSupportsRayTracing reports the device's own support for ray tracing:
+// the supportsRaytracing selector, guarded by respondsToSelector: and read as
+// an ObjC BOOL. Paravirtual devices (such as GitHub's macOS runners) answer NO
+// and abort uncatchably inside the driver if an acceleration structure is
+// bound, so every hardware test asks this before creating RT objects. Matches
+// the compute-side half of Rust wgpu-hal metal/adapter.rs:1212-1224.
+func rtDeviceSupportsRayTracing(raw ID) bool {
+	sel := Sel("supportsRaytracing")
+	return sel != 0 && MsgSendBool(raw, Sel("respondsToSelector:"), uintptr(sel)) && MsgSendBool(raw, sel)
+}
+
 func rtOpenDevice(t *testing.T) (*Device, *Queue, func()) {
 	t.Helper()
 	inst, err := NewBackend().CreateInstance(nil)
@@ -108,6 +119,13 @@ func rtOpenDevice(t *testing.T) (*Device, *Queue, func()) {
 	t.Logf("adapter: %s", adapters[0].Info.Name)
 	if v := operatingSystemVersion(); v.Major < 15 {
 		t.Skipf("MTLAccelerationStructure needs macOS 15, have %d.%d", v.Major, v.Minor)
+	}
+	adapter, ok := adapters[0].Adapter.(*Adapter)
+	if !ok || adapter.raw == 0 {
+		t.Fatalf("adapter type %T, want *metal.Adapter", adapters[0].Adapter)
+	}
+	if !rtDeviceSupportsRayTracing(adapter.raw) {
+		t.Skip("this Metal device does not support ray tracing (supportsRaytracing=NO)")
 	}
 	od, err := adapters[0].Adapter.Open(0, gputypes.DefaultLimits())
 	if err != nil {
@@ -255,7 +273,7 @@ func TestMetalRayTracingOnHardware(t *testing.T) {
 	for i, in := range rtInstances {
 		in.BlasAddress = d.GetAccelerationStructureDeviceAddress(blas)
 		if in.BlasAddress == 0 {
-			t.Skip("this Metal device reports no GPU resource ID for acceleration structures; paravirtual devices such as CI runners do not support ray tracing")
+			t.Fatal("this device reports ray-tracing support but GetAccelerationStructureDeviceAddress returned 0")
 		}
 		sz := mtlASInstanceDescriptorSize
 		copy(unsafe.Slice((*byte)(ib.Contents()), len(rtInstances)*sz)[i*sz:], d.TlasInstanceToBytes(in))

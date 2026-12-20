@@ -347,7 +347,7 @@ func mapAABBsDescriptor(aabbs []hal.AccelerationStructureAABBs) ID {
 }
 
 // --------------------------------------------------------------------------
-// TlasInstance → backend-packed bytes (64 bytes)
+// TlasInstance → backend-packed bytes (72 bytes)
 // --------------------------------------------------------------------------
 
 // tlasInstanceToBytes converts a HAL TlasInstance to Metal's 72-byte

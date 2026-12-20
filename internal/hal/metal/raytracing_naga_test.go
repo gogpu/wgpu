@@ -84,6 +84,10 @@ func rtShaderDevice(t *testing.T) *Device {
 	if raw == 0 {
 		skipWithoutMetal(t, "no Metal device available")
 	}
+	if !rtDeviceSupportsRayTracing(raw) {
+		Release(raw)
+		t.Skip("this Metal device does not support ray tracing (supportsRaytracing=NO)")
+	}
 	t.Cleanup(func() { Release(raw) })
 	return &Device{raw: raw, adapter: &Adapter{raw: raw, compileOptions: systemShaderCompileOptions()}}
 }
