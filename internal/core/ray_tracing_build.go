@@ -323,7 +323,7 @@ func (s *buildState) triangleEntries(blas *Blas, geometries []BlasTriangleGeomet
 			Flags:        mesh.Size.Flags,
 		}
 		if mesh.IndexBuffer != nil {
-			indices, err := s.triangleIndices(mesh)
+			indices, err := s.triangleIndices(label, mesh)
 			if err != nil {
 				return nil, err
 			}
@@ -383,13 +383,13 @@ func validateTriangleSize(label string, created *gputypes.BlasTriangleGeometrySi
 	return nil
 }
 
-func (s *buildState) triangleIndices(mesh *BlasTriangleGeometry) (*hal.AccelerationStructureTriangleIndices, error) {
+func (s *buildState) triangleIndices(label string, mesh *BlasTriangleGeometry) (*hal.AccelerationStructureTriangleIndices, error) {
 	indexBuffer := mesh.IndexBuffer
 	if mesh.FirstIndex == nil || mesh.Size.IndexCount == nil || mesh.Size.IndexFormat == nil {
 		return nil, newBuildASError(BuildASErrorMissingAssociatedData,
 			"index buffer %q is missing FirstIndex or the size descriptor's index data", indexBuffer.Label())
 	}
-	raw, err := s.useInputBuffer(indexBuffer, "index", "")
+	raw, err := s.useInputBuffer(indexBuffer, "index", label)
 	if err != nil {
 		return nil, err
 	}
@@ -579,41 +579,11 @@ func (s *buildState) iterTlas(
 
 		firstByte := len(staging)
 		var dependencies []*Blas
-		seen := make(map[*Blas]struct{})
 		var instanceCount uint32
-		for _, instance := range pkg.Instances {
-			if instance == nil {
-				continue
-			}
-			if instance.CustomData >= tlasMaxCustomData {
-				return nil, 0, nil, newBuildASError(BuildASErrorTlasInvalidCustomIndex,
-					"TLAS %q instance custom data %d does not fit in 24 bits", tlas.Label(), instance.CustomData)
-			}
-			blas := instance.Blas
-			if blas == nil || blas.Raw(s.guard) == nil {
-				return nil, 0, nil, newBuildASError(BuildASErrorDestroyedResource,
-					"TLAS %q instance references a destroyed BLAS", tlas.Label())
-			}
-			if blas.device != s.device {
-				return nil, 0, nil, newBuildASError(BuildASErrorDeviceMismatch,
-					"TLAS %q instance references BLAS %q from a different device", tlas.Label(), blas.Label())
-			}
-			if tlas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) &&
-				!blas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) {
-				return nil, 0, nil, newBuildASError(BuildASErrorTlasDependentMissingVertexReturn,
-					"TLAS %q has flag AllowRayHitVertexReturn but its BLAS %q does not", tlas.Label(), blas.Label())
-			}
-			staging = append(staging, halDevice.TlasInstanceToBytes(hal.TlasInstance{
-				Transform:   instance.Transform,
-				CustomData:  instance.CustomData,
-				Mask:        instance.Mask,
-				BlasAddress: blas.state.Handle,
-			})...)
-			instanceCount++
-			if _, ok := seen[blas]; !ok {
-				seen[blas] = struct{}{}
-				dependencies = append(dependencies, blas)
-			}
+		var err error
+		staging, dependencies, instanceCount, err = s.packTlasInstances(halDevice, tlas, pkg.Instances, staging)
+		if err != nil {
+			return nil, 0, nil, err
 		}
 
 		build.tlases = append(build.tlases, tlasBuild{tlas: tlas, dependencies: dependencies})
@@ -634,6 +604,66 @@ func (s *buildState) iterTlas(
 		})
 	}
 	return storage, scratchSize, staging, nil
+}
+
+// packTlasInstances validates the instances of one TLAS package, appends
+// their packed bytes to staging, and returns the grown staging blob, the
+// distinct BLASes the instances reference and the instance count.
+func (s *buildState) packTlasInstances(
+	halDevice hal.Device,
+	tlas *Tlas,
+	instances []*TlasInstance,
+	staging []byte,
+) ([]byte, []*Blas, uint32, error) {
+	var dependencies []*Blas
+	seen := make(map[*Blas]struct{})
+	var instanceCount uint32
+	for _, instance := range instances {
+		if instance == nil {
+			continue
+		}
+		if err := s.validateTlasInstance(tlas, instance); err != nil {
+			return nil, nil, 0, err
+		}
+		blas := instance.Blas
+		staging = append(staging, halDevice.TlasInstanceToBytes(hal.TlasInstance{
+			Transform:   instance.Transform,
+			CustomData:  instance.CustomData,
+			Mask:        instance.Mask,
+			BlasAddress: blas.state.Handle,
+		})...)
+		instanceCount++
+		if _, ok := seen[blas]; !ok {
+			seen[blas] = struct{}{}
+			dependencies = append(dependencies, blas)
+		}
+	}
+	return staging, dependencies, instanceCount, nil
+}
+
+// validateTlasInstance checks one instance of tlas: its custom data fits in
+// 24 bits, and its BLAS is alive, on the encoder's device, and allows vertex
+// return when the TLAS does.
+func (s *buildState) validateTlasInstance(tlas *Tlas, instance *TlasInstance) error {
+	if instance.CustomData >= tlasMaxCustomData {
+		return newBuildASError(BuildASErrorTlasInvalidCustomIndex,
+			"TLAS %q instance custom data %d does not fit in 24 bits", tlas.Label(), instance.CustomData)
+	}
+	blas := instance.Blas
+	if blas == nil || blas.Raw(s.guard) == nil {
+		return newBuildASError(BuildASErrorDestroyedResource,
+			"TLAS %q instance references a destroyed BLAS", tlas.Label())
+	}
+	if blas.device != s.device {
+		return newBuildASError(BuildASErrorDeviceMismatch,
+			"TLAS %q instance references BLAS %q from a different device", tlas.Label(), blas.Label())
+	}
+	if tlas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) &&
+		!blas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) {
+		return newBuildASError(BuildASErrorTlasDependentMissingVertexReturn,
+			"TLAS %q has flag AllowRayHitVertexReturn but its BLAS %q does not", tlas.Label(), blas.Label())
+	}
+	return nil
 }
 
 // blasBuildDescriptors converts the stored BLAS entries to HAL build

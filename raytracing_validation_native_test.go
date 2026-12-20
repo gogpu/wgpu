@@ -4,7 +4,6 @@ package wgpu
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -655,8 +654,9 @@ func TestBindGroup_AccelerationStructure(t *testing.T) {
 			Layout:  layout,
 			Entries: []BindGroupEntry{{Binding: 0, AccelerationStructure: foreign}},
 		})
-		if err == nil || !strings.Contains(err.Error(), "different device") {
-			t.Fatalf("got %v, want a different-device error", err)
+		var bgErr *core.CreateBindGroupError
+		if !errors.As(err, &bgErr) || bgErr.Kind != core.CreateBindGroupErrorDeviceMismatch {
+			t.Fatalf("got %v, want CreateBindGroupErrorDeviceMismatch", err)
 		}
 	})
 }
@@ -700,7 +700,8 @@ func TestBindGroupLayout_AccelerationStructureFeatures(t *testing.T) {
 		Layout:  layout,
 		Entries: []BindGroupEntry{{Binding: 0, AccelerationStructure: plainTlas}},
 	})
-	if err == nil || !strings.Contains(err.Error(), "ASFlagAllowRayHitVertexReturn") {
+	var bgErr *core.CreateBindGroupError
+	if !errors.As(err, &bgErr) || bgErr.Kind != core.CreateBindGroupErrorMissingTLASVertexReturn {
 		t.Errorf("TLAS without AllowRayHitVertexReturn on a VertexReturn layout: got %v", err)
 	}
 

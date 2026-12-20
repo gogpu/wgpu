@@ -66,6 +66,22 @@ func (e *CoreCommandEncoder) TempBufferCount() int {
 	return len(e.mutable.tempBuffers)
 }
 
+// TlasUseCount returns the number of TLAS uses the encoder has recorded.
+func (e *CoreCommandEncoder) TlasUseCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.mutable == nil {
+		return 0
+	}
+	n := 0
+	for _, action := range e.mutable.asActions {
+		if action.useTlas != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // DestroyTempBuffers destroys the encoder's temporary HAL buffers
 // (acceleration structure scratch and staging). Called when the encoder is
 // discarded, or its Finish failed, so no command buffer will use them.

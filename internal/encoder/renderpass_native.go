@@ -171,7 +171,7 @@ func (p *RenderPassEncoder) trackBindGroup(group *resource.BindGroup) {
 // flushBindGroups binds the bind groups whose backend binding is stale, right
 // before a draw that passed validation (Rust wgpu-core State::flush_bindings).
 func (p *RenderPassEncoder) flushBindGroups() {
-	p.encoder.recordActiveTlasUses(&p.binder)
+	p.encoder.recordRebindTlasUses(&p.binder)
 	if raw := p.core.RawPass(); raw != nil {
 		p.binder.Flush(raw)
 	}

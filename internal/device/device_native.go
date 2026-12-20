@@ -965,13 +965,17 @@ func validateBindGroupAccelerationStructures(desc *BindGroupDescriptor, device *
 		}
 		coreTlas := tlas.Core()
 		if coreTlas.Device() != device {
-			return fmt.Errorf("wgpu: bind group %q binding %d: TLAS %q belongs to a different device",
-				desc.Label, entry.Binding, coreTlas.Label())
+			return &core.CreateBindGroupError{
+				Kind: core.CreateBindGroupErrorDeviceMismatch, Label: desc.Label,
+				Binding: entry.Binding, ResourceLabel: coreTlas.Label(),
+			}
 		}
 		if layoutEntry.AccelerationStructure.VertexReturn &&
 			!coreTlas.Flags().Contains(gputypes.ASFlagAllowRayHitVertexReturn) {
-			return fmt.Errorf("wgpu: bind group %q binding %d: layout entry has VertexReturn, but TLAS %q was not created with ASFlagAllowRayHitVertexReturn",
-				desc.Label, entry.Binding, coreTlas.Label())
+			return &core.CreateBindGroupError{
+				Kind: core.CreateBindGroupErrorMissingTLASVertexReturn, Label: desc.Label,
+				Binding: entry.Binding, ResourceLabel: coreTlas.Label(),
+			}
 		}
 	}
 	return nil

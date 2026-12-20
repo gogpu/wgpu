@@ -228,12 +228,12 @@ func (e *CommandEncoder) TrackBindGroup(bg *resource.BindGroup) {
 	e.usedBindGroups[bg] = struct{}{}
 }
 
-// RecordBindGroupTlasUses records a use of every TLAS bg binds. Passes call
-// it for the groups the pipeline uses at each draw or dispatch, not at
-// SetBindGroup, so a TLAS whose group was set but never used by a draw or
-// dispatch may still be built later in the same encoder.
+// RecordBindGroupTlasUses records a use of every TLAS bg binds. Passes
+// record the groups a draw or dispatch rebinds (see recordRebindTlasUses), not
+// the groups SetBindGroup sets, so a TLAS whose group was set but never used
+// by a draw or dispatch may still be built later in the same encoder.
 //
-// Matches Rust wgpu-core State::flush_bindings recording AsAction::UseTlas.
+// Matches Rust wgpu-core flush_bindings_helper recording AsAction::UseTlas.
 func (e *CommandEncoder) RecordBindGroupTlasUses(bg *resource.BindGroup) {
 	if bg == nil || e.core == nil {
 		return
@@ -243,12 +243,16 @@ func (e *CommandEncoder) RecordBindGroupTlasUses(bg *resource.BindGroup) {
 	}
 }
 
-// recordActiveTlasUses records the TLAS uses of the bind groups the current
-// pipeline uses, right before a draw or dispatch.
-func (e *CommandEncoder) recordActiveTlasUses(b *Binder) {
-	for i := uint32(0); i < core.MaxBindGroups; i++ {
-		e.RecordBindGroupTlasUses(b.ActiveGroup(i))
-	}
+// recordRebindTlasUses records the TLAS uses of the groups the next Flush
+// binds: the valid slots from the binder's rebind start up. Called right
+// before a draw or dispatch flushes its bindings. A group that stays bound
+// across draws is recorded once, at the first draw that binds it, as Rust
+// records only the rebind range; later draws cannot see a different TLAS
+// state, since nothing builds inside a pass.
+func (e *CommandEncoder) recordRebindTlasUses(b *Binder) {
+	b.ListValid(b.RebindStart(), func(_ uint32, group *resource.BindGroup, _ []uint32) {
+		e.RecordBindGroupTlasUses(group)
+	})
 }
 
 // trackQuerySet records a query set reference for submit-time validation and,
