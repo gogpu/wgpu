@@ -1439,7 +1439,7 @@ func TestPublicLayerPackageScopeMapForms(t *testing.T) {
 
 // TestPublicLayerWaiverFile pins the committed waiver file's shape: the recorded limit, the entry count, and
 // the card groups the review approved (6 wgputest P2-API-032, 37 conversion P2-API-034/P2-API-035, 4 factory
-// ADR-070 §15.13; the six ray tracing conversions are the 2026-11-23 amendment, pending lead approval). A
+// ADR-070 §15.13; the six ray tracing conversions are the 2026-11-23 amendment, approved 2026-12-08). A
 // changed count is a reviewed decision, not a drive-by edit.
 func TestPublicLayerWaiverFile(t *testing.T) {
 	listed, err := loadAllowlist(filepath.Join("..", ".."))

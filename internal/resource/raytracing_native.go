@@ -156,8 +156,13 @@ func (t *Tlas) Release() {
 // RetainSlot moves slot i's held BLAS reference to want (nil empties the
 // slot). The public wrapper calls it whenever it sets a slot. Reports whether
 // want is held: a destroyed BLAS cannot be retained, and the slot then holds
-// nothing, so HoldsSlot reports the mismatch at the next build.
+// nothing, so HoldsSlot reports the mismatch at the next build. After
+// Release it takes no reference: Release has already dropped the slot
+// references and stopped the cleanup, so nothing would drop a new one.
 func (t *Tlas) RetainSlot(i int, want *Blas) bool {
+	if t.IsReleased() {
+		return false
+	}
 	wantCore := want.Core()
 	held := t.slotRefs[i]
 	if held == wantCore {
@@ -182,6 +187,9 @@ func (t *Tlas) RetainSlot(i int, want *Blas) bool {
 // each, when the public wrapper sets all slots at once. A slot whose BLAS is
 // destroyed holds nothing, and HoldsSlot reports it at the next build.
 func (t *Tlas) RetainSlots(blasAt func(i int) *Blas) {
+	if t.IsReleased() {
+		return
+	}
 	for i := range t.slotRefs {
 		t.RetainSlot(i, blasAt(i))
 	}

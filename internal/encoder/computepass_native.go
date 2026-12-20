@@ -118,6 +118,7 @@ func (p *ComputePassEncoder) SetBindGroup(index uint32, group *resource.BindGrou
 // before a dispatch that passed validation (Rust wgpu-core compute.rs
 // State::flush_bindings).
 func (p *ComputePassEncoder) flushBindGroups() {
+	p.encoder.recordActiveTlasUses(&p.binder)
 	if raw := p.core.RawPass(); raw != nil {
 		p.binder.Flush(raw)
 	}

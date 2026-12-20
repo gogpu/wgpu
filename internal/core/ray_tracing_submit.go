@@ -30,7 +30,8 @@ func newDeviceRayTracingState() *deviceRayTracingState {
 // encoder. At submit the TLAS must be built, and must not be older than any
 // BLAS it references.
 //
-// Reference: wgpu-core AsAction::UseTlas, recorded when a bind group is used.
+// Reference: wgpu-core AsAction::UseTlas, recorded when a draw or dispatch
+// uses a bind group.
 func (e *CoreCommandEncoder) RecordTlasUse(tlas *Tlas) {
 	if tlas == nil {
 		return

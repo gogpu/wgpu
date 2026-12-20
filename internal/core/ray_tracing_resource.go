@@ -98,9 +98,20 @@ func (b *Blas) Destroy() {
 	if b.device == nil || b.raw == nil {
 		return
 	}
-	halDevice, raw := snatchAccelerationStructure(b.device, b.raw)
-	if halDevice != nil && raw != nil {
-		halDevice.DestroyAccelerationStructure(raw)
+	lock := b.device.SnatchLock()
+	if lock == nil {
+		return
+	}
+	// One exclusive guard covers the device lookup, the snatch and the HAL
+	// destroy, so Device.Destroy cannot destroy the HAL device in between.
+	guard := lock.Write()
+	defer guard.Release()
+	halDevice := b.device.RawUnderExclusive(guard)
+	if halDevice == nil {
+		return
+	}
+	if p := b.raw.Snatch(guard); p != nil {
+		halDevice.DestroyAccelerationStructure(*p)
 	}
 }
 
@@ -133,6 +144,9 @@ func (t *Tlas) Label() string { return t.state.Label }
 
 // Flags returns the creation flags.
 func (t *Tlas) Flags() gputypes.AccelerationStructureFlags { return t.state.Flags }
+
+// Device returns the device that created the TLAS.
+func (t *Tlas) Device() *Device { return t.device }
 
 // MaxInstances returns the maximum number of instances the TLAS can hold.
 func (t *Tlas) MaxInstances() uint32 { return t.state.MaxInstances }
@@ -182,14 +196,7 @@ func (t *Tlas) Destroy() {
 	if t.device == nil || t.raw == nil {
 		return
 	}
-	halDevice, raw := snatchAccelerationStructure(t.device, t.raw)
-	if halDevice != nil && raw != nil {
-		halDevice.DestroyAccelerationStructure(raw)
-		if t.instanceBuffer != nil {
-			halDevice.DestroyBuffer(t.instanceBuffer)
-		}
-	}
-	t.instanceBuffer = nil
+	t.destroyHAL()
 
 	// Dropped outside the snatch lock: a dependency's onZero takes it again.
 	t.mu.Lock()
@@ -201,31 +208,28 @@ func (t *Tlas) Destroy() {
 	}
 }
 
-// snatchAccelerationStructure takes the HAL acceleration structure out of raw
-// under the device's exclusive snatch lock. It returns nils if the device or
-// the acceleration structure is already gone.
-func snatchAccelerationStructure(
-	device *Device,
-	raw *Snatchable[hal.AccelerationStructure],
-) (hal.Device, hal.AccelerationStructure) {
-	lock := device.SnatchLock()
+// destroyHAL destroys the HAL acceleration structure and the instance buffer
+// under one exclusive snatch guard, so Device.Destroy cannot destroy the HAL
+// device in between. The instance buffer is destroyed even if the
+// acceleration structure was already snatched.
+func (t *Tlas) destroyHAL() {
+	lock := t.device.SnatchLock()
 	if lock == nil {
-		return nil, nil
+		return
 	}
-	readGuard := lock.Read()
-	halDevice := device.Raw(readGuard)
-	readGuard.Release()
-	if halDevice == nil {
-		return nil, nil
-	}
-
 	guard := lock.Write()
 	defer guard.Release()
-	p := raw.Snatch(guard)
-	if p == nil {
-		return nil, nil
+	halDevice := t.device.RawUnderExclusive(guard)
+	if halDevice == nil {
+		return
 	}
-	return halDevice, *p
+	if p := t.raw.Snatch(guard); p != nil {
+		halDevice.DestroyAccelerationStructure(*p)
+	}
+	if t.instanceBuffer != nil {
+		halDevice.DestroyBuffer(t.instanceBuffer)
+		t.instanceBuffer = nil
+	}
 }
 
 // allowedBlasVertexFormats returns the vertex formats a BLAS triangle

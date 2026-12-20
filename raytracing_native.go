@@ -114,6 +114,8 @@ func (t *Tlas) InstanceAt(i int) (TlasInstance, bool) {
 // release its own reference right after. Changing instance afterwards does
 // not change the TLAS.
 //
+// After Release, SetInstance still records the value but retains nothing.
+//
 // It panics if i is out of range, like indexing a slice. Setting a BLAS whose
 // last reference is already gone empties the slot's reference, and the next
 // build of the TLAS fails with ErrReleased.

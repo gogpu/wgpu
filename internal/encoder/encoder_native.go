@@ -226,10 +226,28 @@ func (e *CommandEncoder) TrackBindGroup(bg *resource.BindGroup) {
 		e.usedBindGroups = make(map[*resource.BindGroup]struct{})
 	}
 	e.usedBindGroups[bg] = struct{}{}
-	if e.core != nil {
-		for _, tlas := range bg.BoundTlases() {
-			e.core.RecordTlasUse(tlas)
-		}
+}
+
+// RecordBindGroupTlasUses records a use of every TLAS bg binds. Passes call
+// it for the groups the pipeline uses at each draw or dispatch, not at
+// SetBindGroup, so a TLAS whose group was set but never used by a draw or
+// dispatch may still be built later in the same encoder.
+//
+// Matches Rust wgpu-core State::flush_bindings recording AsAction::UseTlas.
+func (e *CommandEncoder) RecordBindGroupTlasUses(bg *resource.BindGroup) {
+	if bg == nil || e.core == nil {
+		return
+	}
+	for _, tlas := range bg.BoundTlases() {
+		e.core.RecordTlasUse(tlas)
+	}
+}
+
+// recordActiveTlasUses records the TLAS uses of the bind groups the current
+// pipeline uses, right before a draw or dispatch.
+func (e *CommandEncoder) recordActiveTlasUses(b *Binder) {
+	for i := uint32(0); i < core.MaxBindGroups; i++ {
+		e.RecordBindGroupTlasUses(b.ActiveGroup(i))
 	}
 }
 

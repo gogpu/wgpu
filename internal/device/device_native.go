@@ -582,6 +582,9 @@ func (d *Device) CreateBindGroupLayout(halDesc *hal.BindGroupLayoutDescriptor) (
 	if err := core.ValidateBindGroupLayoutDescriptor(halDesc, d.core.Limits); err != nil {
 		return nil, err
 	}
+	if err := validateBindGroupLayoutAccelerationStructures(halDesc, d.core.Features); err != nil {
+		return nil, err
+	}
 
 	halLayout, err := halDevice.CreateBindGroupLayout(halDesc)
 	if err != nil {
@@ -677,7 +680,7 @@ func (d *Device) CreateBindGroup(desc *BindGroupDescriptor) (*resource.BindGroup
 		return nil, core.ErrReleased
 	}
 
-	if err := validateBindGroupAccelerationStructures(desc, d.core.Features); err != nil {
+	if err := validateBindGroupAccelerationStructures(desc, d.core); err != nil {
 		return nil, err
 	}
 
@@ -903,12 +906,37 @@ func collectBindGroupTlases(entries []BindGroupEntry) []*core.Tlas {
 	return tlases
 }
 
+// validateBindGroupLayoutAccelerationStructures checks that acceleration
+// structure layout entries are allowed by the device features.
+//
+// Reference: wgpu-core device/resource.rs create_bind_group_layout
+// (BindingType::AccelerationStructure → MissingFeatures RAY_QUERY, and
+// EXPERIMENTAL_RAY_HIT_VERTEX_RETURN when vertex_return is set).
+func validateBindGroupLayoutAccelerationStructures(desc *hal.BindGroupLayoutDescriptor, features gputypes.Features) error {
+	for i := range desc.Entries {
+		as := desc.Entries[i].AccelerationStructure
+		if as == nil {
+			continue
+		}
+		if !features.Contains(gputypes.FeatureRayQuery) {
+			return fmt.Errorf("wgpu: bind group layout %q binding %d: %w", desc.Label, desc.Entries[i].Binding,
+				core.NewFeatureError("acceleration structure binding", "FeatureRayQuery"))
+		}
+		if as.VertexReturn && !features.Contains(gputypes.FeatureRayHitVertexReturn) {
+			return fmt.Errorf("wgpu: bind group layout %q binding %d: %w", desc.Label, desc.Entries[i].Binding,
+				core.NewFeatureError("acceleration structure binding with VertexReturn", "FeatureRayHitVertexReturn"))
+		}
+	}
+	return nil
+}
+
 // validateBindGroupAccelerationStructures checks acceleration structure
-// entries against their layout entries and the device features.
+// entries against their layout entries, the device and its features.
 //
 // Reference: wgpu-core device/resource.rs create_bind_group
-// (BindingResource::AccelerationStructure → WrongBindingType).
-func validateBindGroupAccelerationStructures(desc *BindGroupDescriptor, features gputypes.Features) error {
+// (BindingResource::AccelerationStructure → WrongBindingType) and
+// create_tlas_binding (same_device, MissingTLASVertexReturn).
+func validateBindGroupAccelerationStructures(desc *BindGroupDescriptor, device *core.Device) error {
 	layoutEntries := desc.Layout.Entries()
 	layoutByBinding := make(map[uint32]*gputypes.BindGroupLayoutEntry, len(layoutEntries))
 	for i := range layoutEntries {
@@ -928,12 +956,22 @@ func validateBindGroupAccelerationStructures(desc *BindGroupDescriptor, features
 		if tlas == nil {
 			continue
 		}
-		if !features.Contains(gputypes.FeatureRayQuery) {
+		if !device.Features.Contains(gputypes.FeatureRayQuery) {
 			return fmt.Errorf("wgpu: bind group %q binding %d: %w", desc.Label, entry.Binding,
 				core.NewFeatureError("acceleration structure binding", "FeatureRayQuery"))
 		}
 		if tlas.IsReleased() || tlas.HAL() == nil {
 			return fmt.Errorf("wgpu: bind group %q binding %d: TLAS is released: %w", desc.Label, entry.Binding, core.ErrReleased)
+		}
+		coreTlas := tlas.Core()
+		if coreTlas.Device() != device {
+			return fmt.Errorf("wgpu: bind group %q binding %d: TLAS %q belongs to a different device",
+				desc.Label, entry.Binding, coreTlas.Label())
+		}
+		if layoutEntry.AccelerationStructure.VertexReturn &&
+			!coreTlas.Flags().Contains(gputypes.ASFlagAllowRayHitVertexReturn) {
+			return fmt.Errorf("wgpu: bind group %q binding %d: layout entry has VertexReturn, but TLAS %q was not created with ASFlagAllowRayHitVertexReturn",
+				desc.Label, entry.Binding, coreTlas.Label())
 		}
 	}
 	return nil

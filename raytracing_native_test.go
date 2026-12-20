@@ -645,3 +645,32 @@ func TestTlas_SetInstanceWithDestroyedBlas(t *testing.T) {
 		t.Errorf("build with a destroyed BLAS: got %v, want ErrReleased", err)
 	}
 }
+
+// TestTlas_SetInstanceAfterRelease pins that setting slots on a released TLAS
+// takes no BLAS reference: Release has already stopped the cleanup that would
+// drop it, so the reference would leak and keep the BLAS alive.
+func TestTlas_SetInstanceAfterRelease(t *testing.T) {
+	device := newRayTracingTestDevice(t, true)
+	tri := newRTTriangle(t, device, BufferUsageBlasInput)
+	coreBlas := tri.blas.impl.Core()
+	tlas := newRTTlas(t, device, 1)
+	tlas.Release()
+
+	refs := coreBlas.Ref.RefCount()
+	tlas.SetInstance(0, NewTlasInstance(tri.blas, identity3x4, 0, 0xff))
+	if got := coreBlas.Ref.RefCount(); got != refs {
+		t.Errorf("SetInstance after Release: BLAS refcount = %d, want %d", got, refs)
+	}
+	tlas.SetAll([]TlasInstance{NewTlasInstance(tri.blas, identity3x4, 0, 0xff)})
+	if got := coreBlas.Ref.RefCount(); got != refs {
+		t.Errorf("SetAll after Release: BLAS refcount = %d, want %d", got, refs)
+	}
+	if inst, _ := tlas.InstanceAt(0); inst.Blas != tri.blas {
+		t.Error("SetInstance after Release did not record the value")
+	}
+
+	tri.blas.Release()
+	if !coreBlas.IsDestroyed() {
+		t.Errorf("BLAS alive after its release (refcount %d)", coreBlas.Ref.RefCount())
+	}
+}

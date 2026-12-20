@@ -4,6 +4,7 @@ package wgpu
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -557,8 +558,31 @@ func TestBindGroup_AccelerationStructure(t *testing.T) {
 	}
 	defer group.Release()
 
-	// useGroup records a compute pass that sets the bind group and submits it.
-	useGroup := func() error {
+	shader, err := device.CreateShaderModule(&ShaderModuleDescriptor{
+		Label: "empty-compute",
+		WGSL:  "@compute @workgroup_size(1) fn main() {}",
+	})
+	if err != nil {
+		t.Fatalf("CreateShaderModule: %v", err)
+	}
+	defer shader.Release()
+	pipelineLayout, err := device.CreatePipelineLayout(&PipelineLayoutDescriptor{BindGroupLayouts: []*BindGroupLayout{layout}})
+	if err != nil {
+		t.Fatalf("CreatePipelineLayout: %v", err)
+	}
+	defer pipelineLayout.Release()
+	pipeline, err := device.CreateComputePipeline(&ComputePipelineDescriptor{
+		Layout: pipelineLayout, Module: shader, EntryPoint: "main",
+	})
+	if err != nil {
+		t.Fatalf("CreateComputePipeline: %v", err)
+	}
+	defer pipeline.Release()
+
+	// useGroup records a compute pass that sets the bind group, dispatches if
+	// dispatch is set, then builds the TLAS in the same encoder if build is
+	// set, and submits it.
+	useGroup := func(dispatch, build bool) error {
 		t.Helper()
 		encoder, err := device.CreateCommandEncoder(nil)
 		if err != nil {
@@ -568,9 +592,16 @@ func TestBindGroup_AccelerationStructure(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginComputePass: %v", err)
 		}
+		pass.SetPipeline(pipeline)
 		pass.SetBindGroup(0, group, nil)
+		if dispatch {
+			pass.Dispatch(1, 1, 1)
+		}
 		if err := pass.End(); err != nil {
 			t.Fatalf("End: %v", err)
+		}
+		if build {
+			encoder.BuildAccelerationStructures([]BlasBuildEntry{tri.buildEntry()}, []*Tlas{tlas})
 		}
 		cmd, err := encoder.Finish()
 		if err != nil {
@@ -584,14 +615,17 @@ func TestBindGroup_AccelerationStructure(t *testing.T) {
 	}
 
 	var asErr *core.ValidateAsActionsError
-	if err := useGroup(); !errors.As(err, &asErr) || asErr.Kind != core.ValidateAsActionsErrorUsedUnbuiltTlas {
-		t.Fatalf("bind group with an unbuilt TLAS: got %v, want ValidateAsActionsErrorUsedUnbuiltTlas", err)
+	if err := useGroup(true, false); !errors.As(err, &asErr) || asErr.Kind != core.ValidateAsActionsErrorUsedUnbuiltTlas {
+		t.Fatalf("dispatch with an unbuilt TLAS: got %v, want ValidateAsActionsErrorUsedUnbuiltTlas", err)
 	}
-	if err := buildAndSubmit(t, device, []BlasBuildEntry{tri.buildEntry()}, []*Tlas{tlas}); err != nil {
-		t.Fatalf("build: %v", err)
+	// The TLAS use is recorded at the dispatch, not at SetBindGroup, as in
+	// Rust's flush_bindings: setting the group without dispatching, then
+	// building the TLAS in the same encoder, is accepted.
+	if err := useGroup(false, true); err != nil {
+		t.Fatalf("set without dispatch, then build: %v", err)
 	}
-	if err := useGroup(); err != nil {
-		t.Fatalf("bind group with a built TLAS: %v", err)
+	if err := useGroup(true, false); err != nil {
+		t.Fatalf("dispatch with a built TLAS: %v", err)
 	}
 
 	t.Run("binding missing from the layout", func(t *testing.T) {
@@ -614,4 +648,73 @@ func TestBindGroup_AccelerationStructure(t *testing.T) {
 			t.Fatalf("got %v, want ErrReleased", err)
 		}
 	})
+	t.Run("TLAS from another device", func(t *testing.T) {
+		other := newSoftwareRayTracingTestDevice(t, gputypes.Features(FeatureRayQuery))
+		foreign := newRTTlas(t, other, 1)
+		_, err := device.CreateBindGroup(&BindGroupDescriptor{
+			Layout:  layout,
+			Entries: []BindGroupEntry{{Binding: 0, AccelerationStructure: foreign}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "different device") {
+			t.Fatalf("got %v, want a different-device error", err)
+		}
+	})
+}
+
+// TestBindGroupLayout_AccelerationStructureFeatures covers the feature checks
+// on an acceleration structure layout entry, and the TLAS vertex return check
+// of a bind group (Rust create_bind_group_layout and create_tlas_binding).
+func TestBindGroupLayout_AccelerationStructureFeatures(t *testing.T) {
+	asLayout := func(device *Device, vertexReturn bool) (*BindGroupLayout, error) {
+		return device.CreateBindGroupLayout(&BindGroupLayoutDescriptor{
+			Entries: []gputypes.BindGroupLayoutEntry{{
+				Binding:               0,
+				Visibility:            gputypes.ShaderStageCompute,
+				AccelerationStructure: &gputypes.AccelerationStructureBindingLayout{VertexReturn: vertexReturn},
+			}},
+		})
+	}
+	var featureErr *core.FeatureError
+
+	noRT := newSoftwareRayTracingTestDevice(t, 0)
+	if _, err := asLayout(noRT, false); !errors.As(err, &featureErr) || featureErr.Feature != "FeatureRayQuery" {
+		t.Errorf("AS layout entry without FeatureRayQuery: got %v", err)
+	}
+
+	rayQuery := newSoftwareRayTracingTestDevice(t, gputypes.Features(FeatureRayQuery))
+	if _, err := asLayout(rayQuery, true); !errors.As(err, &featureErr) || featureErr.Feature != "FeatureRayHitVertexReturn" {
+		t.Errorf("VertexReturn without FeatureRayHitVertexReturn: got %v", err)
+	}
+
+	features := gputypes.Features(FeatureRayQuery)
+	features.Insert(gputypes.FeatureRayHitVertexReturn)
+	device := newSoftwareRayTracingTestDevice(t, features)
+	layout, err := asLayout(device, true)
+	if err != nil {
+		t.Fatalf("VertexReturn layout with the feature: %v", err)
+	}
+	defer layout.Release()
+
+	plainTlas := newRTTlas(t, device, 1)
+	_, err = device.CreateBindGroup(&BindGroupDescriptor{
+		Layout:  layout,
+		Entries: []BindGroupEntry{{Binding: 0, AccelerationStructure: plainTlas}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "ASFlagAllowRayHitVertexReturn") {
+		t.Errorf("TLAS without AllowRayHitVertexReturn on a VertexReturn layout: got %v", err)
+	}
+
+	vrTlas, err := device.CreateTlas(&gputypes.CreateTlasDescriptor{MaxInstances: 1, Flags: ASFlagAllowRayHitVertexReturn})
+	if err != nil {
+		t.Fatalf("CreateTlas: %v", err)
+	}
+	defer vrTlas.Release()
+	group, err := device.CreateBindGroup(&BindGroupDescriptor{
+		Layout:  layout,
+		Entries: []BindGroupEntry{{Binding: 0, AccelerationStructure: vrTlas}},
+	})
+	if err != nil {
+		t.Fatalf("TLAS with AllowRayHitVertexReturn on a VertexReturn layout: %v", err)
+	}
+	group.Release()
 }

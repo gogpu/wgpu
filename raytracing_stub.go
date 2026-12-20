@@ -77,8 +77,15 @@ func (e *CommandEncoder) BuildAccelerationStructures(_ []BlasBuildEntry, _ []*Tl
 func rejectAccelerationStructureEntries(entries []BindGroupEntry) error {
 	for i := range entries {
 		if entries[i].AccelerationStructure != nil {
-			return fmt.Errorf("wgpu: acceleration structure bindings: %w", ErrUnsupported)
+			return errAccelerationStructureBindings()
 		}
 	}
 	return nil
+}
+
+// errAccelerationStructureBindings is the error CreateBindGroup and
+// CreateBindGroupLayout return for an acceleration structure entry on this
+// backend.
+func errAccelerationStructureBindings() error {
+	return fmt.Errorf("wgpu: acceleration structure bindings: %w", ErrUnsupported)
 }

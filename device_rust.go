@@ -138,6 +138,9 @@ func (d *Device) CreateBindGroupLayout(desc *BindGroupLayoutDescriptor) (*BindGr
 	}
 	rEntries := make([]rwgpu.BindGroupLayoutEntry, len(desc.Entries))
 	for i, e := range desc.Entries {
+		if e.AccelerationStructure != nil {
+			return nil, errAccelerationStructureBindings()
+		}
 		rEntries[i] = convertBindGroupLayoutEntry(e)
 	}
 	impl, err := d.impl.CreateBindGroupLayout(&rwgpu.BindGroupLayoutDescriptor{

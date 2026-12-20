@@ -63,6 +63,8 @@ func (p *RenderPassEncoder) executeBundle(bundle *RenderBundle) error {
 	}
 	for _, group := range bundle.groups {
 		p.encoder.TrackBindGroup(group)
+		// A bundle's groups are bound for its draws.
+		p.encoder.RecordBindGroupTlasUses(group)
 	}
 	for _, buffer := range bundle.buffers {
 		p.encoder.TrackBuffer(buffer)
