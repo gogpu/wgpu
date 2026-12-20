@@ -263,6 +263,7 @@ func (e *CommandEncoder) CopyBufferToTexture(src hal.Buffer, dst hal.Texture, re
 	if !e.validateBufferTextureCopies("CopyBufferToTexture", srcBuf, dstTex, regions) {
 		return
 	}
+	dstTex.markGPUWritten()
 	pool := NewAutoreleasePool()
 	defer pool.Drain()
 	blitEncoder := MsgSend(e.cmdBuffer, Sel("blitCommandEncoder"))
@@ -372,6 +373,7 @@ func (e *CommandEncoder) CopyTextureToTexture(src, dst hal.Texture, regions []ha
 			return
 		}
 	}
+	dstTex.markGPUWritten()
 	pool := NewAutoreleasePool()
 	defer pool.Drain()
 	blitEncoder := MsgSend(e.cmdBuffer, Sel("blitCommandEncoder"))
@@ -476,6 +478,7 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 		}
 		if tv, ok := ca.View.(*TextureView); ok && tv != nil {
 			_ = MsgSend(attachment, Sel("setTexture:"), uintptr(tv.raw))
+			tv.markGPUWritten()
 		}
 		// The depth slice of a 3D attachment (Rust wgpu-hal metal/command.rs
 		// begin_render_pass: setDepthPlane). The view's level 0 is its base
@@ -492,6 +495,7 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 		if ca.ResolveTarget != nil {
 			if rtv, ok := ca.ResolveTarget.(*TextureView); ok && rtv != nil {
 				_ = MsgSend(attachment, Sel("setResolveTexture:"), uintptr(rtv.raw))
+				rtv.markGPUWritten()
 				// Metal requires MultisampleResolve store action when a resolve
 				// texture is set. Without this, Metal silently skips the MSAA
 				// resolve and the surface stays uninitialized (purple screen).
@@ -511,6 +515,7 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 		depthAttachment := MsgSend(rpDesc, Sel("depthAttachment"))
 		if tv, ok := dsa.View.(*TextureView); ok && tv != nil {
 			_ = MsgSend(depthAttachment, Sel("setTexture:"), uintptr(tv.raw))
+			tv.markGPUWritten()
 		}
 		_ = MsgSend(depthAttachment, Sel("setLoadAction:"), uintptr(loadOpToMTL(dsa.DepthLoadOp)))
 		if dsa.DepthLoadOp == gputypes.LoadOpClear {

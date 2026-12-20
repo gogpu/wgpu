@@ -290,7 +290,7 @@ func (d *Device) CreateTexture(desc *hal.TextureDescriptor) (hal.Texture, error)
 		Release(label)
 	}
 
-	return &Texture{
+	tex := &Texture{
 		raw:        raw,
 		format:     desc.Format,
 		width:      desc.Size.Width,
@@ -303,7 +303,12 @@ func (d *Device) CreateTexture(desc *hal.TextureDescriptor) (hal.Texture, error)
 		device:     d,
 		isExternal: false,
 		isShared:   isShared,
-	}, nil
+	}
+	if desc.Usage&gputypes.TextureUsageStorageBinding != 0 {
+		// Shaders may write a storage texture.
+		tex.markGPUWritten()
+	}
+	return tex, nil
 }
 
 // DestroyTexture destroys a GPU texture.

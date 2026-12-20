@@ -355,7 +355,7 @@ func (q *Queue) WriteTexture(dst *hal.ImageCopyTexture, data []byte, layout *hal
 	// dst.Aspect and leaves the other plane intact. Rust wgpu-core writes every
 	// texture this way: a staging buffer and copy_buffer_to_texture, which
 	// wgpu-hal's Metal backend encodes with get_blit_option.
-	if tex.isShared && !isCombinedDepthStencilFormat(tex.format) {
+	if tex.IsHostWritable() && !isCombinedDepthStencilFormat(tex.format) {
 		return q.writeTextureShared(tex, dst, data, layout, copyLayout, size, plan)
 	}
 
@@ -461,7 +461,7 @@ func (q *Queue) WriteTexture(dst *hal.ImageCopyTexture, data []byte, layout *hal
 // writeTextureShared writes pixel data directly into a Shared-storage Metal texture.
 // It uses the slice-aware replaceRegion form so 2D arrays and true 3D textures
 // preserve their distinct Metal layouts. The write is synchronous; no GPU command
-// buffer or staging buffer is required. Valid only when tex.isShared is true.
+// buffer or staging buffer is required. Valid only when tex.IsHostWritable().
 func (q *Queue) writeTextureShared(tex *Texture, dst *hal.ImageCopyTexture, data []byte, layout *hal.ImageDataLayout, copyLayout metalTextureDataCopyLayout, size *hal.Extent3D, plan metalCopyPlan) error { //nolint:unparam // error return for API parity with writeTextureStaged
 	strides := metalReplaceRegionStrides(tex.dimension, uint64(copyLayout.bytesPerRow), copyLayout.bytesPerImage)
 	for operation := uint32(0); operation < plan.operationCount; operation++ {
