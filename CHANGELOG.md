@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the encoder pool and submit arguments under the queue lock — inline arrays fit three swapchains plus relay and
   timeline semaphores with dynamic overflow, and Reset drops borrowed pointers on success and failure — reuses
   the swapchain's presentation descriptor and skips coherent-map formatting when debug logging is off. Allocation
-  counts: DX12 submit 147/323 → 101/221 and record 243 → 174; Vulkan submit 84/179 → 73/159 and record 154 → 142;
+  counts: DX12 submit 147/322 → 101/221 and record 243 → 174; Vulkan submit 85/179 → 74/160 and record 154 → 142;
   DX12 state summary 55 → 2 for 8 single-layer textures and 223 → 58 for 8×16 layers; coherent `MapBuffer` 6 → 0.
   No public API change.
 
