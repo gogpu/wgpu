@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.15] - 2026-12-20
+
+### Changed
+
+- **HAL: fewer allocations in DX12 and Vulkan render recording and submission** (#524, by @Uzer007-admin). DX12
+  keeps the first subresource inline per resource, snapshots a command list into two owned slices, reads
+  scheduled states on first use while planning a submission, commits touched texture states under the owner lock
+  after execution, and grows the idle barrier list pool with demand up to four pairs per in-flight frame (only
+  fence-completed pairs return). Partial texture state vectors grow to the subresource count, filling missing
+  entries from subresource zero's original state before applying updates. Vulkan reuses render pass arguments in
+  the encoder pool and submit arguments under the queue lock — inline arrays fit three swapchains plus relay and
+  timeline semaphores with dynamic overflow, and Reset drops borrowed pointers on success and failure — reuses
+  the swapchain's presentation descriptor and skips coherent-map formatting when debug logging is off. Allocation
+  counts: DX12 submit 147/323 → 101/221 and record 243 → 174; Vulkan submit 84/179 → 73/159 and record 154 → 142;
+  DX12 state summary 55 → 2 for 8 single-layer textures and 223 → 58 for 8×16 layers; coherent `MapBuffer` 6 → 0.
+  No public API change.
+
+### Fixed
+
+- **Metal: no CPU writes into textures the GPU has written** (#527, by @samyfodil). On the Apple Paravirtual GPU
+  of virtualized macOS (GitHub's macOS runners), a `Queue.WriteTexture` into a Metal Shared texture through
+  `replaceRegion:` wiped what the GPU had drawn into the texture's other images, even after the GPU work had
+  completed: clearing the six layers of an array texture in render passes and writing mip 1 read back all six
+  layers of mip 0 as zero. A Metal texture now records when the GPU may write it — a copy destination in
+  `CopyBufferToTexture`/`CopyTextureToTexture`, a color, resolve or depth/stencil attachment of a render pass, or
+  created with `StorageBinding` — and `IsHostWritable` becomes false from then on, so `WriteTexture` takes the
+  staging blit; CPU-only Shared textures keep the `replaceRegion:` fast path. `TestWriteTextureKeepsDrawnImages`
+  covers it on every backend and fails on `macos-26` runners without the fix.
+
 ## [0.35.14] - 2026-12-20
 
 ### Changed
