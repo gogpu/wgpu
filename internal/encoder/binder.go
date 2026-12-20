@@ -190,6 +190,12 @@ func (b *Binder) BindValid(raw bindGroupSetter, start uint32) {
 	})
 }
 
+// RebindStart returns the first slot whose backend binding may be stale,
+// without marking the bindings current: the slots the next Flush binds.
+func (b *Binder) RebindStart() uint32 {
+	return b.rebindStart
+}
+
 // TakeRebindStart returns the first slot whose backend binding may be stale
 // and marks all bindings current (Rust Binder::take_rebind_start_index).
 func (b *Binder) TakeRebindStart() uint32 {

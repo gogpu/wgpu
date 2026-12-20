@@ -35,7 +35,20 @@ func newDeviceFromHAL(
 		Features: features,
 		Limits:   limits,
 	}
+	return newDeviceFromHALAdapter(halDevice, halQueue, coreAdapter, features, limits, label)
+}
 
+// newDeviceFromHALAdapter is newDeviceFromHAL with the core adapter given,
+// for a caller that knows the adapter's capabilities (for example its
+// downlevel flags, which the stub adapter of newDeviceFromHAL leaves empty).
+func newDeviceFromHALAdapter(
+	halDevice hal.Device,
+	halQueue hal.Queue,
+	coreAdapter *core.Adapter,
+	features gputypes.Features,
+	limits gputypes.Limits,
+	label string,
+) *Device {
 	coreDevice := core.NewDevice(halDevice, coreAdapter, features, limits, label)
 
 	// Single shared encoder pool for both user command encoders and PendingWrites.

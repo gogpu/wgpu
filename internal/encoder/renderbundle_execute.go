@@ -63,6 +63,10 @@ func (p *RenderPassEncoder) executeBundle(bundle *RenderBundle) error {
 	}
 	for _, group := range bundle.groups {
 		p.encoder.TrackBindGroup(group)
+		// Every group the bundle set records its TLAS uses, whether or not a
+		// draw in the bundle used it: unlike a pass, the bundle does not keep
+		// which of its groups a draw bound.
+		p.encoder.RecordBindGroupTlasUses(group)
 	}
 	for _, buffer := range bundle.buffers {
 		p.encoder.TrackBuffer(buffer)

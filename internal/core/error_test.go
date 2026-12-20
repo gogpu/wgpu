@@ -970,6 +970,16 @@ func TestCreateBindGroupError_AllKinds(t *testing.T) {
 			wantSub: "cannot be sampled on this backend",
 		},
 		{
+			name:    "DeviceMismatch",
+			err:     &CreateBindGroupError{Kind: CreateBindGroupErrorDeviceMismatch, Label: "bg15", Binding: 2, ResourceLabel: "tlas"},
+			wantSub: `binding 2 resource "tlas" belongs to a different device`,
+		},
+		{
+			name:    "MissingTLASVertexReturn",
+			err:     &CreateBindGroupError{Kind: CreateBindGroupErrorMissingTLASVertexReturn, Label: "bg16", Binding: 1, ResourceLabel: "tlas"},
+			wantSub: `TLAS "tlas" was not created with ASFlagAllowRayHitVertexReturn`,
+		},
+		{
 			name:    "Unknown",
 			err:     &CreateBindGroupError{Kind: CreateBindGroupErrorKind(99), Label: "bg13"},
 			wantSub: "unknown error",

@@ -188,6 +188,10 @@ type Device struct {
 	// on the first stencil upload that needs them (StencilBlitResources).
 	// A pointer, so Device stays copyable for the ID-based API.
 	stencilBlit *stencilBlitSlot
+
+	// rayTracing holds the acceleration structure build counter used for
+	// submit-time validation. nil for devices without HAL integration.
+	rayTracing *deviceRayTracingState
 }
 
 // Backend returns the backend type of the device's adapter.
@@ -232,6 +236,7 @@ func NewDevice(
 		destroyQueue:   NewDestroyQueue(),
 		tracker:        NewDeviceTracker(),
 		stencilBlit:    &stencilBlitSlot{},
+		rayTracing:     newDeviceRayTracingState(),
 		Label:          label,
 		Features:       features,
 		Limits:         limits,
@@ -267,6 +272,24 @@ func (d *Device) Raw(guard SnatchGuard) hal.Device {
 		return nil
 	}
 	ptr := d.raw.Get(guard)
+	if ptr == nil {
+		return nil
+	}
+	return *ptr
+}
+
+// RawUnderExclusive returns the underlying HAL device if it hasn't been
+// snatched, for a caller that holds the device's exclusive snatch guard.
+//
+// Device.Destroy snatches the HAL device under the same exclusive guard, so a
+// non-nil result stays alive until the guard is released: a resource can
+// snatch its own HAL handle and destroy it through this device without the
+// device being destroyed in between.
+func (d *Device) RawUnderExclusive(guard ExclusiveSnatchGuard) hal.Device {
+	if d.raw == nil {
+		return nil
+	}
+	ptr := d.raw.GetExclusive(guard)
 	if ptr == nil {
 		return nil
 	}
