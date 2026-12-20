@@ -246,6 +246,9 @@ func (s *buildState) iterBlas(entries []BlasBuildEntry, build *asBuild) ([]blasS
 		if blas.Raw(s.guard) == nil {
 			return nil, 0, newBuildASError(BuildASErrorDestroyedResource, "BLAS %q is destroyed", blas.Label())
 		}
+		if blas.device != s.device {
+			return nil, 0, newBuildASError(BuildASErrorDeviceMismatch, "BLAS %q belongs to a different device", blas.Label())
+		}
 		build.blases = append(build.blases, blas)
 
 		var halEntries hal.AccelerationStructureEntries
@@ -530,6 +533,10 @@ func (s *buildState) useInputBuffer(buffer *Buffer, role, blasLabel string) (hal
 	if raw == nil {
 		return nil, newBuildASError(BuildASErrorDestroyedResource, "%s buffer %q is destroyed", role, buffer.Label())
 	}
+	if buffer.Device() != s.device {
+		return nil, newBuildASError(BuildASErrorDeviceMismatch,
+			"BLAS %q %s buffer %q belongs to a different device", blasLabel, role, buffer.Label())
+	}
 	if !buffer.Usage().Contains(gputypes.BufferUsageBlasInput) {
 		return nil, newBuildASError(BuildASErrorMissingBufferUsage,
 			"%s buffer %q is missing usage BufferUsageBlasInput", role, buffer.Label())
@@ -563,6 +570,9 @@ func (s *buildState) iterTlas(
 		if tlas.Raw(s.guard) == nil {
 			return nil, 0, nil, newBuildASError(BuildASErrorDestroyedResource, "TLAS %q is destroyed", tlas.Label())
 		}
+		if tlas.device != s.device {
+			return nil, 0, nil, newBuildASError(BuildASErrorDeviceMismatch, "TLAS %q belongs to a different device", tlas.Label())
+		}
 
 		scratchOffset := scratchSize
 		scratchSize = saturatingAdd(scratchSize, alignUp(tlas.state.SizeInfo.BuildScratchSize, s.alignment))
@@ -583,6 +593,10 @@ func (s *buildState) iterTlas(
 			if blas == nil || blas.Raw(s.guard) == nil {
 				return nil, 0, nil, newBuildASError(BuildASErrorDestroyedResource,
 					"TLAS %q instance references a destroyed BLAS", tlas.Label())
+			}
+			if blas.device != s.device {
+				return nil, 0, nil, newBuildASError(BuildASErrorDeviceMismatch,
+					"TLAS %q instance references BLAS %q from a different device", tlas.Label(), blas.Label())
 			}
 			if tlas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) &&
 				!blas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) {

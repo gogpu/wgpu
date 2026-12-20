@@ -155,6 +155,9 @@ const (
 	BuildASErrorGeometryKind
 	// BuildASErrorHAL indicates a HAL failure (e.g., scratch buffer allocation).
 	BuildASErrorHAL
+	// BuildASErrorDeviceMismatch indicates a BLAS, TLAS, instance BLAS or input
+	// buffer belongs to a different device than the encoder.
+	BuildASErrorDeviceMismatch
 )
 
 // BuildAccelerationStructureError represents an error recorded by

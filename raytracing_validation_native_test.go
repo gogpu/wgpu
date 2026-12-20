@@ -718,3 +718,35 @@ func TestBindGroupLayout_AccelerationStructureFeatures(t *testing.T) {
 	}
 	group.Release()
 }
+
+// TestBuildAccelerationStructures_DeviceMismatch covers the same-device
+// checks of a build: the BLAS, its input buffers, the TLAS and each instance's
+// BLAS must belong to the encoder's device (Rust same_device).
+func TestBuildAccelerationStructures_DeviceMismatch(t *testing.T) {
+	device := newRayTracingTestDevice(t, true)
+	other := newSoftwareRayTracingTestDevice(t, gputypes.Features(FeatureRayQuery))
+	local := newRTTriangle(t, device, BufferUsageBlasInput)
+	foreign := newRTTriangle(t, other, BufferUsageBlasInput)
+
+	t.Run("BLAS", func(t *testing.T) {
+		wantBuildASError(t, buildAndSubmit(t, device, []BlasBuildEntry{foreign.buildEntry()}, nil),
+			core.BuildASErrorDeviceMismatch)
+	})
+	t.Run("vertex buffer", func(t *testing.T) {
+		entry := local.buildEntry()
+		entry.Geometry.Triangles[0].VertexBuffer = foreign.vertices
+		wantBuildASError(t, buildAndSubmit(t, device, []BlasBuildEntry{entry}, nil),
+			core.BuildASErrorDeviceMismatch)
+	})
+	t.Run("TLAS", func(t *testing.T) {
+		tlas := newRTTlas(t, other, 1)
+		wantBuildASError(t, buildAndSubmit(t, device, nil, []*Tlas{tlas}),
+			core.BuildASErrorDeviceMismatch)
+	})
+	t.Run("instance BLAS", func(t *testing.T) {
+		tlas := newRTTlas(t, device, 1)
+		tlas.SetInstance(0, NewTlasInstance(foreign.blas, identity3x4, 0, 0xff))
+		wantBuildASError(t, buildAndSubmit(t, device, nil, []*Tlas{tlas}),
+			core.BuildASErrorDeviceMismatch)
+	})
+}
