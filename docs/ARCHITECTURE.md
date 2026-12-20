@@ -22,7 +22,7 @@ Like Chrome (Dawn) and Firefox (wgpu) implementing the same W3C WebGPU spec, `wg
 └──────────┬──────────────────┬──────────────┬────┘
            │ (default)        │ -tags rust   │ js,wasm
            │ *_native.go      │ *_rust.go    │ *_browser.go
-┌──────────▼──────────┐ ┌────▼──────────┐ ┌─▼─────────────┐
+┌──────────▼──────────┐ ┌────▼──────────┐ ┌─▼──────────────┐
 │   internal/core/    │ │ go-webgpu/    │ │internal/browser│
 │  Validation, state  │ │ webgpu v0.6+  │ │ syscall/js →   │
 │  tracking, scopes   │ │ → wgpu-native │ │ navigator.gpu  │
