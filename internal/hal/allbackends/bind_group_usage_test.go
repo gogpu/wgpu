@@ -184,31 +184,7 @@ func sampleIntoTarget(t *testing.T, device *wgpu.Device, enc *wgpu.CommandEncode
 		},
 	})
 	group := newBindGroup(t, device, bgl, wgpu.BindGroupEntry{Binding: 0, TextureView: view})
-	shader, err := device.CreateShaderModule(&wgpu.ShaderModuleDescriptor{Label: "sample", WGSL: sampleWGSL})
-	if err != nil {
-		t.Fatalf("CreateShaderModule: %v", err)
-	}
-	t.Cleanup(shader.Release)
-	layout, err := device.CreatePipelineLayout(&wgpu.PipelineLayoutDescriptor{BindGroupLayouts: []*wgpu.BindGroupLayout{bgl}})
-	if err != nil {
-		t.Fatalf("CreatePipelineLayout: %v", err)
-	}
-	t.Cleanup(layout.Release)
-	pipeline, err := device.CreateRenderPipeline(&wgpu.RenderPipelineDescriptor{
-		Layout:      layout,
-		Vertex:      wgpu.VertexState{Module: shader, EntryPoint: "vs_main"},
-		Primitive:   gputypes.PrimitiveState{Topology: gputypes.PrimitiveTopologyTriangleList},
-		Multisample: gputypes.DefaultMultisampleState(),
-		Fragment: &wgpu.FragmentState{
-			Module:     shader,
-			EntryPoint: "fs_main",
-			Targets:    []gputypes.ColorTargetState{{Format: gputypes.TextureFormatRGBA8Unorm, WriteMask: gputypes.ColorWriteMaskAll}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateRenderPipeline: %v", err)
-	}
-	t.Cleanup(pipeline.Release)
+	pipeline := newSamplePipeline(t, device, sampleWGSL, bgl)
 
 	pass, err := enc.BeginRenderPass(&wgpu.RenderPassDescriptor{
 		ColorAttachments: []wgpu.RenderPassColorAttachment{{
@@ -225,12 +201,16 @@ func sampleIntoTarget(t *testing.T, device *wgpu.Device, enc *wgpu.CommandEncode
 	if err := pass.End(); err != nil {
 		t.Fatalf("RenderPass.End: %v", err)
 	}
+	copyUsageTarget(enc, target, staging)
+	return target, staging
+}
+
+func copyUsageTarget(enc *wgpu.CommandEncoder, target *wgpu.Texture, staging *wgpu.Buffer) {
 	enc.CopyTextureToBuffer(target, staging, []wgpu.BufferTextureCopy{{
 		BufferLayout: wgpu.ImageDataLayout{BytesPerRow: 256, RowsPerImage: usageTargetSize},
 		TextureBase:  wgpu.ImageCopyTexture{Texture: target},
 		Size:         wgpu.Extent3D{Width: usageTargetSize, Height: usageTargetSize, DepthOrArrayLayers: 1},
 	}})
-	return target, staging
 }
 
 // checkTargetPixel reads texel (1, 1) of the staging copy of target.
@@ -244,7 +224,7 @@ func checkTargetPixel(t *testing.T, _ *wgpu.Device, _ *wgpu.Texture, staging *wg
 	}
 }
 
-func newUsageTexture(t *testing.T, device *wgpu.Device, usage gputypes.TextureUsage) (*wgpu.Texture, *wgpu.TextureView) {
+func newUsageTexture(t testing.TB, device *wgpu.Device, usage gputypes.TextureUsage) (*wgpu.Texture, *wgpu.TextureView) {
 	t.Helper()
 	tex, err := device.CreateTexture(&wgpu.TextureDescriptor{
 		Size:          wgpu.Extent3D{Width: usageTargetSize, Height: usageTargetSize, DepthOrArrayLayers: 1},
@@ -266,7 +246,7 @@ func newUsageTexture(t *testing.T, device *wgpu.Device, usage gputypes.TextureUs
 	return tex, view
 }
 
-func newBindGroupLayout(t *testing.T, device *wgpu.Device, entries ...gputypes.BindGroupLayoutEntry) *wgpu.BindGroupLayout {
+func newBindGroupLayout(t testing.TB, device *wgpu.Device, entries ...gputypes.BindGroupLayoutEntry) *wgpu.BindGroupLayout {
 	t.Helper()
 	bgl, err := device.CreateBindGroupLayout(&wgpu.BindGroupLayoutDescriptor{Entries: entries})
 	if err != nil {
@@ -276,7 +256,7 @@ func newBindGroupLayout(t *testing.T, device *wgpu.Device, entries ...gputypes.B
 	return bgl
 }
 
-func newBindGroup(t *testing.T, device *wgpu.Device, bgl *wgpu.BindGroupLayout, entries ...wgpu.BindGroupEntry) *wgpu.BindGroup {
+func newBindGroup(t testing.TB, device *wgpu.Device, bgl *wgpu.BindGroupLayout, entries ...wgpu.BindGroupEntry) *wgpu.BindGroup {
 	t.Helper()
 	group, err := device.CreateBindGroup(&wgpu.BindGroupDescriptor{Layout: bgl, Entries: entries})
 	if err != nil {
@@ -306,7 +286,7 @@ func newComputePipeline(t *testing.T, device *wgpu.Device, wgsl string, bgl *wgp
 	return pipeline
 }
 
-func newEncoder(t *testing.T, device *wgpu.Device) *wgpu.CommandEncoder {
+func newEncoder(t testing.TB, device *wgpu.Device) *wgpu.CommandEncoder {
 	t.Helper()
 	enc, err := device.CreateCommandEncoder(nil)
 	if err != nil {
@@ -315,7 +295,7 @@ func newEncoder(t *testing.T, device *wgpu.Device) *wgpu.CommandEncoder {
 	return enc
 }
 
-func submit(t *testing.T, device *wgpu.Device, enc *wgpu.CommandEncoder) {
+func submit(t testing.TB, device *wgpu.Device, enc *wgpu.CommandEncoder) {
 	t.Helper()
 	cmd, err := enc.Finish()
 	if err != nil {
