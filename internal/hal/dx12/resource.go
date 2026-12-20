@@ -7,6 +7,7 @@ package dx12
 
 import (
 	"fmt"
+	"slices"
 	"unsafe"
 
 	"github.com/gogpu/gputypes"
@@ -215,16 +216,21 @@ func (t *Texture) scheduledStateSnapshot(subresource uint32) d3d12.D3D12_RESOURC
 }
 
 // commitScheduledStates publishes only the subresources touched by the
-// submission. The texture's dimensions are immutable, so the state vector
-// needs to be initialized only once. Readers take the same owner lock.
+// submission. Fill missing entries from the original state of subresource
+// zero before applying updates. Readers take the same owner lock.
 func (t *Texture) commitScheduledStates(updates map[uint32]d3d12.D3D12_RESOURCE_STATES) {
 	t.stateOwner.mu.Lock()
 	defer t.stateOwner.mu.Unlock()
 	states := t.stateOwner.textureStates
-	if len(states) == 0 {
-		states = make([]d3d12.D3D12_RESOURCE_STATES, t.subresourceCount())
-		for i := range states {
-			states[i] = t.currentState
+	if count := int(t.subresourceCount()); len(states) < count {
+		fallback := t.currentState
+		if len(states) > 0 {
+			fallback = states[0]
+		}
+		oldLen := len(states)
+		states = slices.Grow(states, count-oldLen)[:count]
+		for i := oldLen; i < count; i++ {
+			states[i] = fallback
 		}
 		t.stateOwner.textureStates = states
 	}

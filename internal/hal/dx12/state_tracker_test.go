@@ -653,6 +653,24 @@ func TestCommitScheduledStatesPreservesUntouchedSubresources(t *testing.T) {
 	}
 }
 
+func TestCommitScheduledStatesExpandsShortVector(t *testing.T) {
+	read, write := d3d12.D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, d3d12.D3D12_RESOURCE_STATE_COPY_DEST
+	texture := &Texture{mipLevels: 4}
+	texture.stateOwner.setTextureStates([]d3d12.D3D12_RESOURCE_STATES{read, write})
+
+	// Missing mips inherit the original state of mip zero before updates.
+	target := d3d12.D3D12_RESOURCE_STATE_RENDER_TARGET
+	texture.commitScheduledStates(map[uint32]d3d12.D3D12_RESOURCE_STATES{0: target, 3: write})
+	for i, want := range []d3d12.D3D12_RESOURCE_STATES{target, write, read, write} {
+		if got := texture.scheduledStateSnapshot(uint32(i)); got != want {
+			t.Errorf("mip %d has state %d, want %d", i, got, want)
+		}
+	}
+	if texture.currentState != target {
+		t.Errorf("current state = %d, want %d", texture.currentState, target)
+	}
+}
+
 func TestResourceStateSnapshotsAndCommitsAreConcurrentSafe(t *testing.T) {
 	buffer := &Buffer{currentState: d3d12.D3D12_RESOURCE_STATE_COMMON}
 	texture := &Texture{currentState: d3d12.D3D12_RESOURCE_STATE_COMMON}
