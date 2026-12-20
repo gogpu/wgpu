@@ -642,8 +642,8 @@ func (s *buildState) packTlasInstances(
 }
 
 // validateTlasInstance checks one instance of tlas: its custom data fits in
-// 24 bits, and its BLAS is alive, on the encoder's device, and allows vertex
-// return when the TLAS does.
+// 24 bits, and its BLAS is alive, on the encoder's device, has a non-zero
+// device address, and allows vertex return when the TLAS does.
 func (s *buildState) validateTlasInstance(tlas *Tlas, instance *TlasInstance) error {
 	if instance.CustomData >= tlasMaxCustomData {
 		return newBuildASError(BuildASErrorTlasInvalidCustomIndex,
@@ -657,6 +657,11 @@ func (s *buildState) validateTlasInstance(tlas *Tlas, instance *TlasInstance) er
 	if blas.device != s.device {
 		return newBuildASError(BuildASErrorDeviceMismatch,
 			"TLAS %q instance references BLAS %q from a different device", tlas.Label(), blas.Label())
+	}
+	if blas.state.Handle == 0 {
+		return newBuildASError(BuildASErrorZeroBlasAddress,
+			"TLAS %q instance references BLAS %q, which has device address 0; this backend/device cannot address acceleration structures (on Metal, ray tracing is unsupported on this device)",
+			tlas.Label(), blas.Label())
 	}
 	if tlas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) &&
 		!blas.state.Flags.Contains(gputypes.ASFlagAllowRayHitVertexReturn) {
