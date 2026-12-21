@@ -158,6 +158,10 @@ const (
 	// BuildASErrorDeviceMismatch indicates a BLAS, TLAS, instance BLAS or input
 	// buffer belongs to a different device than the encoder.
 	BuildASErrorDeviceMismatch
+	// BuildASErrorZeroBlasAddress indicates a BLAS instance has device address
+	// 0: the backend cannot reference the BLAS from a TLAS (on Metal this is a
+	// device without ray-tracing support; building would abort in the driver).
+	BuildASErrorZeroBlasAddress
 )
 
 // BuildAccelerationStructureError represents an error recorded by

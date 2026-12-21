@@ -3,6 +3,7 @@
 package core
 
 import (
+	"errors"
 	"sync"
 	"testing"
 
@@ -111,6 +112,39 @@ func TestASDestroy_AfterDeviceDestroy(t *testing.T) {
 	blas.Destroy()
 	if halDevice.asDestroys != 0 || halDevice.destroyAfterDevice {
 		t.Errorf("HAL destroy after device destroy (AS destroys %d)", halDevice.asDestroys)
+	}
+}
+
+// TestTlasBuild_ZeroBlasAddress pins that a TLAS build refuses an instance
+// whose BLAS has device address 0 instead of handing it to the backend: on
+// Metal a zero gpuResourceID means the device has no ray tracing, and the
+// driver aborts on the indirect TLAS path (P1-MTL-012).
+func TestTlasBuild_ZeroBlasAddress(t *testing.T) {
+	device, _ := newASTestDevice(t)
+	blas, err := device.CreateBlas(nil, gputypes.BlasGeometrySizeDescriptors{
+		Triangles: []gputypes.BlasTriangleGeometrySizeDescriptor{{VertexFormat: gputypes.VertexFormatFloat32x3, VertexCount: 3}},
+	})
+	if err != nil {
+		t.Fatalf("CreateBlas: %v", err)
+	}
+	if got := blas.Handle(); got != 0 {
+		t.Fatalf("mock BLAS address = %d, want 0", got)
+	}
+	tlas, err := device.CreateTlas(&gputypes.CreateTlasDescriptor{MaxInstances: 1})
+	if err != nil {
+		t.Fatalf("CreateTlas: %v", err)
+	}
+	enc, err := device.CreateCommandEncoder("build")
+	if err != nil {
+		t.Fatalf("CreateCommandEncoder: %v", err)
+	}
+	err = enc.BuildAccelerationStructures(nil, []TlasPackage{{
+		Tlas:      tlas,
+		Instances: []*TlasInstance{{Blas: blas}},
+	}})
+	var buildErr *BuildAccelerationStructureError
+	if !errors.As(err, &buildErr) || buildErr.Kind != BuildASErrorZeroBlasAddress {
+		t.Fatalf("BuildAccelerationStructures with zero BLAS address: got %v, want BuildASErrorZeroBlasAddress", err)
 	}
 }
 

@@ -79,12 +79,14 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 			deviceType = gputypes.DeviceTypeIntegratedGPU
 		}
 
-		features := adapterFeatures()
+		supportsRayTracing := DeviceSupportsRayTracing(device)
+		features := adapterFeaturesWithRayTracing(supportsRayTracing)
 
 		adapter := &Adapter{
 			instance:              i,
 			raw:                   device,
 			formatDepth24Stencil8: MsgSendBool(device, Sel("isDepth24Stencil8PixelFormatSupported")),
+			supportsRayTracing:    supportsRayTracing,
 			compileOptions:        compileOptions,
 		}
 
@@ -194,6 +196,18 @@ func adapterFeatures() gputypes.Features {
 	var features gputypes.Features
 	features.Insert(gputypes.FeatureDepthClipControl)
 	features.Insert(gputypes.FeatureTextureCompressionBC)
+	return features
+}
+
+// adapterFeaturesWithRayTracing returns adapterFeatures plus FeatureRayQuery
+// when the device reports ray-tracing support, as Rust wgpu-hal gates
+// Features::EXPERIMENTAL_RAY_QUERY on supports_raytracing
+// (metal/adapter.rs:1387).
+func adapterFeaturesWithRayTracing(supportsRayTracing bool) gputypes.Features {
+	features := adapterFeatures()
+	if supportsRayTracing {
+		features.Insert(gputypes.FeatureRayQuery)
+	}
 	return features
 }
 

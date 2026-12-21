@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Metal: ray tracing is offered only on devices that support it; a TLAS build with a zero BLAS address is
+  refused.** The Metal adapter now queries `supportsRaytracing` and `supportsRaytracingFromRender` (macOS 15+ /
+  iOS 18+) and advertises `FeatureRayQuery` only when the device reports ray tracing; opening a device that
+  requests the feature on an unsupported adapter fails instead of reaching a driver that aborts. Core's
+  `BuildAccelerationStructures` rejects a TLAS instance whose BLAS has device address 0 with a clear error (on
+  Metal, a zero `gpuResourceID`) rather than handing it to the driver.
+
 ## [0.35.15] - 2026-12-20
 
 ### Changed

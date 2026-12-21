@@ -6,6 +6,8 @@
 package metal
 
 import (
+	"fmt"
+
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/hal"
 )
@@ -15,6 +17,11 @@ type Adapter struct {
 	instance              *Instance
 	raw                   ID   // id<MTLDevice>
 	formatDepth24Stencil8 bool // true if Depth24UnormStencil8 supported (Intel-era AMD only)
+	// supportsRayTracing is the device's ray-tracing capability queried at
+	// enumeration (DeviceSupportsRayTracing). It gates FeatureRayQuery and the
+	// hardware tests: Metal aborts in the driver on the acceleration-structure
+	// path of a device without ray tracing (P1-MTL-012).
+	supportsRayTracing bool
 	// compileOptions drive shader compilation: the MSL version naga writes
 	// and Metal compiles, read once from the OS version (P1-MTL-006).
 	compileOptions shaderCompileOptions
@@ -90,6 +97,9 @@ func isDepthStencilComponent(viewFormat, combinedFormat gputypes.TextureFormat) 
 
 // Open opens a logical device with the requested features and limits.
 func (a *Adapter) Open(features gputypes.Features, limits gputypes.Limits) (hal.OpenDevice, error) {
+	if features.Contains(gputypes.FeatureRayQuery) && !a.supportsRayTracing {
+		return hal.OpenDevice{}, fmt.Errorf("metal: adapter does not support requested feature %v", gputypes.FeatureRayQuery)
+	}
 	device, err := newDevice(a)
 	if err != nil {
 		return hal.OpenDevice{}, err

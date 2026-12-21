@@ -7,6 +7,7 @@ package metal
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -309,4 +310,36 @@ func DeviceRecommendedMaxWorkingSetSize(device ID) uint64 {
 		return 0
 	}
 	return uint64(MsgSend(device, Sel("recommendedMaxWorkingSetSize")))
+}
+
+// DeviceSupportsRayTracing reports whether the device supports ray tracing:
+// the OS provides the selectors (macOS 15+ or iOS 18+) and the device answers
+// YES to both supportsRaytracing and supportsRaytracingFromRender.
+//
+// Matches Rust wgpu-hal metal/adapter.rs:1212-1224: a device on an older OS
+// or one without ray-tracing hardware (for example Apple Paravirtual) would
+// abort in the driver on the acceleration-structure path rather than return an
+// error, so the capability has to be known before any RT object is created.
+// Both selectors are read as ObjC BOOL through MsgSendBool.
+func DeviceSupportsRayTracing(device ID) bool {
+	if device == 0 {
+		return false
+	}
+	minMajor := 15
+	if runtime.GOOS == "ios" {
+		minMajor = 18
+	}
+	if operatingSystemVersion().Major < minMajor {
+		return false
+	}
+	for _, name := range []string{"supportsRaytracing", "supportsRaytracingFromRender"} {
+		sel := Sel(name)
+		if sel == 0 || !MsgSendBool(device, Sel("respondsToSelector:"), uintptr(sel)) {
+			return false
+		}
+		if !MsgSendBool(device, sel) {
+			return false
+		}
+	}
+	return true
 }
