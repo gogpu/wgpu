@@ -7,10 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Experimental public ray-query API** (#452, by @ahmedtd). Behind `FeatureRayQuery`: `Blas` and `Tlas`
+  resources, `Device.CreateBlas`/`CreateTlas`, `CommandEncoder.BuildAccelerationStructures` and
+  `BindGroupEntry.AccelerationStructure`. Builds validate resources, sizes and device rules, share a scratch
+  buffer, stage TLAS instances and check BLAS-before-TLAS use at submit; `Tlas` stores instance slots by value,
+  compacts empty slots at build, retains BLAS references on `SetInstance`/`SetAll` and reads one slot without
+  allocating through `InstanceAt`. The Rust FFI and browser backends return `ErrUnsupported` for the
+  acceleration-structure calls. Examples: `ray-traced-triangle` and `ray-scene`. Requires a backend/device that
+  exposes `FeatureRayQuery`; no real-hardware Metal ray-tracing evidence exists yet.
+
 ### Fixed
 
+- **Metal: build TLASes with the indirect 72-byte instance layout** (#456, by @janearc). The default 64-byte
+  `MTLAccelerationStructureInstanceDescriptor` indexes BLASes through a descriptor array the HAL never fills, so a
+  TLAS built empty and every ray missed. TLAS builds now use
+  `MTLAccelerationStructureInstanceDescriptorTypeIndirect` and pack the 72-byte
+  `MTLIndirectAccelerationStructureInstanceDescriptor` (column-major transform, mask, userID from `CustomData`,
+  and the BLAS's `gpuResourceID` at offset 64); the adapter reports `RawTlasInstanceSize` 72.
+
 - **Metal: ray tracing is offered only on devices that support it; a TLAS build with a zero BLAS address is
-  refused.** The Metal adapter now queries `supportsRaytracing` and `supportsRaytracingFromRender` (macOS 15+ /
+  refused** (#531). The Metal adapter now queries `supportsRaytracing` and `supportsRaytracingFromRender` (macOS 15+ /
   iOS 18+) and advertises `FeatureRayQuery` only when the device reports ray tracing; opening a device that
   requests the feature on an unsupported adapter fails instead of reaching a driver that aborts. Core's
   `BuildAccelerationStructures` rejects a TLAS instance whose BLAS has device address 0 with a clear error (on
