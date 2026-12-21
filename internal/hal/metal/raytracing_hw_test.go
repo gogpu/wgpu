@@ -95,17 +95,6 @@ var rtInstances = []hal.TlasInstance{
 	{Transform: [12]float32{1, 0, 0, 2, 0, 1, 0, 0.5, 0, 0, 1, 2}, Mask: 0xFF},
 }
 
-// rtDeviceSupportsRayTracing reports the device's own support for ray tracing:
-// the supportsRaytracing selector, guarded by respondsToSelector: and read as
-// an ObjC BOOL. Paravirtual devices (such as GitHub's macOS runners) answer NO
-// and abort uncatchably inside the driver if an acceleration structure is
-// bound, so every hardware test asks this before creating RT objects. Matches
-// the compute-side half of Rust wgpu-hal metal/adapter.rs:1212-1224.
-func rtDeviceSupportsRayTracing(raw ID) bool {
-	sel := Sel("supportsRaytracing")
-	return sel != 0 && MsgSendBool(raw, Sel("respondsToSelector:"), uintptr(sel)) && MsgSendBool(raw, sel)
-}
-
 func rtOpenDevice(t *testing.T) (*Device, *Queue, func()) {
 	t.Helper()
 	inst, err := NewBackend().CreateInstance(nil)
@@ -124,8 +113,8 @@ func rtOpenDevice(t *testing.T) (*Device, *Queue, func()) {
 	if !ok || adapter.raw == 0 {
 		t.Fatalf("adapter type %T, want *metal.Adapter", adapters[0].Adapter)
 	}
-	if !rtDeviceSupportsRayTracing(adapter.raw) {
-		t.Skip("this Metal device does not support ray tracing (supportsRaytracing=NO)")
+	if !DeviceSupportsRayTracing(adapter.raw) {
+		t.Skip("this Metal device does not support ray tracing (DeviceSupportsRayTracing=false)")
 	}
 	od, err := adapters[0].Adapter.Open(0, gputypes.DefaultLimits())
 	if err != nil {
