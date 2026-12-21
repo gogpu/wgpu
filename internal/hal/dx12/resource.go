@@ -7,6 +7,7 @@ package dx12
 
 import (
 	"fmt"
+	"slices"
 	"unsafe"
 
 	"github.com/gogpu/gputypes"
@@ -214,24 +215,34 @@ func (t *Texture) scheduledStateSnapshot(subresource uint32) d3d12.D3D12_RESOURC
 	return t.currentState
 }
 
-func (t *Texture) scheduledStateSnapshotAll() []d3d12.D3D12_RESOURCE_STATES {
+// commitScheduledStates publishes only the subresources touched by the
+// submission. Fill missing entries from the original state of subresource
+// zero before applying updates. Readers take the same owner lock.
+func (t *Texture) commitScheduledStates(updates map[uint32]d3d12.D3D12_RESOURCE_STATES) {
 	t.stateOwner.mu.Lock()
 	defer t.stateOwner.mu.Unlock()
-	if len(t.stateOwner.textureStates) == 0 {
-		return []d3d12.D3D12_RESOURCE_STATES{t.currentState}
+	states := t.stateOwner.textureStates
+	if count := int(t.subresourceCount()); len(states) < count {
+		fallback := t.currentState
+		if len(states) > 0 {
+			fallback = states[0]
+		}
+		oldLen := len(states)
+		states = slices.Grow(states, count-oldLen)[:count]
+		for i := oldLen; i < count; i++ {
+			states[i] = fallback
+		}
+		t.stateOwner.textureStates = states
 	}
-	return append([]d3d12.D3D12_RESOURCE_STATES(nil), t.stateOwner.textureStates...)
-}
-
-func (t *Texture) commitScheduledStates(states []d3d12.D3D12_RESOURCE_STATES) {
-	t.stateOwner.mu.Lock()
-	t.stateOwner.textureStates = append(t.stateOwner.textureStates[:0], states...)
+	for index, state := range updates {
+		if index < uint32(len(states)) {
+			states[index] = state
+		}
+	}
+	// Keep the diagnostic field synchronized with subresource zero.
 	if len(states) > 0 {
-		// The legacy field is only meaningful for all-subresource views. Keep
-		// it synchronized with subresource zero under the owner lock.
 		t.currentState = states[0]
 	}
-	t.stateOwner.mu.Unlock()
 }
 
 func (t *Texture) subresourceCount() uint32 {

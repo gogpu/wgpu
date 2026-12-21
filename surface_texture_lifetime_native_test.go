@@ -144,7 +144,7 @@ func TestPendingWriteTextureRejectsRetiredSurfaceAcquisition(t *testing.T) {
 	// valid when recorded, then its acquisition retires before Submit.
 	rawQueue := &mockBatchingQueue{}
 	pool := encoder.NewPool(rawDevice)
-	replaceTestQueue(device, pool, rawQueue, pendingwrites.New(rawDevice, rawQueue, pool, nil))
+	replaceTestQueue(device, pool, rawQueue, pendingwrites.New(rawDevice, rawQueue, pool, nil, hal.Alignments{}))
 
 	texture := surfaceTexture.AsTexture()
 	err := device.Queue().WriteTexture(
@@ -184,7 +184,7 @@ func TestPendingWriteTextureSubmitFailureRecyclesBatch(t *testing.T) {
 	submitErr := errors.New("submit rejected")
 	rawQueue := &mockBatchingQueue{submitErr: submitErr}
 	pool := encoder.NewPool(rawDevice)
-	replaceTestQueue(device, pool, rawQueue, pendingwrites.New(rawDevice, rawQueue, pool, nil))
+	replaceTestQueue(device, pool, rawQueue, pendingwrites.New(rawDevice, rawQueue, pool, nil, hal.Alignments{}))
 
 	err := device.Queue().WriteTexture(
 		&ImageCopyTexture{Texture: surfaceTexture.AsTexture()},

@@ -84,10 +84,17 @@ func (l compressedLayout) required(layers uint32) uint64 {
 	return uint64(layers-1)*l.imageBytes + uint64(l.blockRows-1)*l.stride + l.rowBytes
 }
 
-// upload writes the copy with glCompressedTexSubImage2D/3D, source(offset)
-// giving the data pointer of the byte at offset: client memory, or a byte
-// offset into the bound PIXEL_UNPACK_BUFFER. The texture must be bound to its
-// target.
+// blockSource is where a compressedCopy reads its blocks: client memory
+// (data), or the bound PIXEL_UNPACK_BUFFER when inBuffer is set. offset is
+// the byte of the copy's first block in either.
+type blockSource struct {
+	data     []byte
+	offset   uint64
+	inBuffer bool
+}
+
+// upload writes the copy with glCompressedTexSubImage2D/3D, reading from src.
+// The texture must be bound to its target.
 //
 // Rust wgpu-hal (gles/queue.rs CopyBufferToTexture) uploads every image in one
 // call of bytes_per_row * rows bytes and relies on UNPACK_ROW_LENGTH and
@@ -97,7 +104,7 @@ func (l compressedLayout) required(layers uint32) uint64 {
 // (256-byte aligned buffer copies) is an INVALID_VALUE there. We upload a
 // tightly packed image in one call, as Rust does, and an image with padded
 // rows one block row per call, which needs no unpack state on GL or ES.
-func (c *compressedCopy) upload(ctx *gl.Context, internalFormat uint32, source func(offset uint64) unsafe.Pointer) {
+func (c *compressedCopy) upload(ctx *gl.Context, internalFormat uint32, src blockSource) {
 	l := c.layout()
 	if c.size[0] == 0 || c.size[1] == 0 || l.blockRows == 0 {
 		return
@@ -112,15 +119,28 @@ func (c *compressedCopy) upload(ctx *gl.Context, internalFormat uint32, source f
 			height := min(rowsPerCall*l.blockHeight, c.size[1]-y)
 			offset := uint64(z)*l.imageBytes + uint64(call)*l.stride
 			c.writeBlocks(ctx, internalFormat, z, y, height,
-				int32(uint64(rowsPerCall)*l.rowBytes), source(offset))
+				int32(uint64(rowsPerCall)*l.rowBytes), src, src.offset+offset)
 		}
 	}
 }
 
 // writeBlocks writes one rectangle of blocks of layer z of the copy, starting
-// y texels below the copy's origin.
-func (c *compressedCopy) writeBlocks(ctx *gl.Context, internalFormat, z, y, height uint32, imageSize int32, data unsafe.Pointer) {
+// y texels below the copy's origin, from byte at of src.
+func (c *compressedCopy) writeBlocks(ctx *gl.Context, internalFormat, z, y, height uint32, imageSize int32, src blockSource, at uint64) {
 	target := c.tex.target
+	if src.inBuffer {
+		if isLayeredTarget(target) {
+			ctx.CompressedTexSubImage3DFromBuffer(target, int32(c.mipLevel),
+				int32(c.origin[0]), int32(c.origin[1]+y), int32(c.origin[2]+z),
+				int32(c.size[0]), int32(height), 1, internalFormat, imageSize, uintptr(at))
+			return
+		}
+		ctx.CompressedTexSubImage2DFromBuffer(get2DTarget(target, c.origin[2]+z), int32(c.mipLevel),
+			int32(c.origin[0]), int32(c.origin[1]+y), int32(c.size[0]), int32(height),
+			internalFormat, imageSize, uintptr(at))
+		return
+	}
+	data := unsafe.Pointer(&src.data[at])
 	if isLayeredTarget(target) {
 		ctx.CompressedTexSubImage3D(target, int32(c.mipLevel),
 			int32(c.origin[0]), int32(c.origin[1]+y), int32(c.origin[2]+z),
@@ -149,8 +169,6 @@ func writeCompressedTexture(ctx *gl.Context, tex *Texture, internalFormat uint32
 	if need := layout.Offset + c.layout().required(max(size.DepthOrArrayLayers, 1)); need > uint64(len(data)) {
 		return fmt.Errorf("gles: WriteTexture: layout needs %d bytes, data has %d", need, len(data))
 	}
-	c.upload(ctx, internalFormat, func(offset uint64) unsafe.Pointer {
-		return unsafe.Pointer(&data[layout.Offset+offset])
-	})
+	c.upload(ctx, internalFormat, blockSource{data: data, offset: layout.Offset})
 	return nil
 }

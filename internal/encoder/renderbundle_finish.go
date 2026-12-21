@@ -5,6 +5,7 @@ package encoder
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/core"
@@ -259,7 +260,9 @@ func (s *bundleState) drawIndexed(args gputypes.DrawIndexedArgs) error {
 // Matches Rust bundle.rs State::flush_bindings.
 func (s *bundleState) flushBindings() {
 	s.binder.ListValid(s.binder.TakeRebindStart(), func(i uint32, group *resource.BindGroup, offsets []uint32) {
-		s.commands = append(s.commands, bundleCommand{kind: bundleSetBindGroup, slot: i, group: group, offsets: offsets})
+		// The binder reuses its offsets array, and the bundle keeps the
+		// offsets until it is executed: copy them.
+		s.commands = append(s.commands, bundleCommand{kind: bundleSetBindGroup, slot: i, group: group, offsets: slices.Clone(offsets)})
 	})
 }
 

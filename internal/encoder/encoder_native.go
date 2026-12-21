@@ -228,6 +228,33 @@ func (e *CommandEncoder) TrackBindGroup(bg *resource.BindGroup) {
 	e.usedBindGroups[bg] = struct{}{}
 }
 
+// RecordBindGroupTlasUses records a use of every TLAS bg binds. Passes
+// record the groups a draw or dispatch rebinds (see recordRebindTlasUses), not
+// the groups SetBindGroup sets, so a TLAS whose group was set but never used
+// by a draw or dispatch may still be built later in the same encoder.
+//
+// Matches Rust wgpu-core flush_bindings_helper recording AsAction::UseTlas.
+func (e *CommandEncoder) RecordBindGroupTlasUses(bg *resource.BindGroup) {
+	if bg == nil || e.core == nil {
+		return
+	}
+	for _, tlas := range bg.BoundTlases() {
+		e.core.RecordTlasUse(tlas)
+	}
+}
+
+// recordRebindTlasUses records the TLAS uses of the groups the next Flush
+// binds: the valid slots from the binder's rebind start up. Called right
+// before a draw or dispatch flushes its bindings. A group that stays bound
+// across draws is recorded once, at the first draw that binds it, as Rust
+// records only the rebind range; later draws cannot see a different TLAS
+// state, since nothing builds inside a pass.
+func (e *CommandEncoder) recordRebindTlasUses(b *Binder) {
+	b.ListValid(b.RebindStart(), func(_ uint32, group *resource.BindGroup, _ []uint32) {
+		e.RecordBindGroupTlasUses(group)
+	})
+}
+
 // trackQuerySet records a query set reference for submit-time validation and,
 // the first time, clones the set's reference so it stays alive until the
 // command buffer's submission completes, as Rust wgpu-core's command buffer
@@ -914,6 +941,9 @@ func (e *CommandEncoder) DiscardEncoding() {
 // which runs before the trackers holding the resources drop.
 func (e *CommandEncoder) discard() {
 	e.returnEncoderToPool(e.core.DiscardHAL())
+	// No command buffer will use the acceleration structure scratch and
+	// staging buffers.
+	e.core.DestroyTempBuffers()
 	for _, ref := range e.trackedRefs {
 		ref.Drop()
 	}
@@ -1173,6 +1203,9 @@ func (cb *CommandBuffer) Release() {
 			cb.halEncoder = nil
 		}
 	}
+	// The command buffer will not run: free its acceleration structure
+	// scratch and staging buffers.
+	cb.core.DestroyTempBuffers()
 	// Drop tracked resource refs.
 	for _, ref := range cb.trackedRefs {
 		ref.Drop()
@@ -1206,6 +1239,17 @@ func (cb *CommandBuffer) MarkSubmitted() {
 
 // IsSubmitted reports whether the command buffer has been submitted.
 func (cb *CommandBuffer) IsSubmitted() bool { return cb.submitted }
+
+// DropTrackers releases the command buffer's encoding-time usage trackers once
+// the queue has merged them into the device trackers (Queue.Submit's
+// postSubmit). A submitted command buffer cannot be resubmitted, so nothing
+// reads them again; keeping the reference would let a retained submitted handle
+// pin the encoder's two trackers (P1-CORE-046).
+func (cb *CommandBuffer) DropTrackers() {
+	if cb.core != nil {
+		cb.core.ReleaseTrackers()
+	}
+}
 
 // NewTestCommandBuffer builds a command buffer over core state and a device
 // seam view, without an encoder behind it. It backs the root package's

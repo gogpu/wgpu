@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"unsafe"
 
@@ -208,7 +207,7 @@ func NewIndirectValidation(halDevice hal.Device, limits gputypes.Limits) *Indire
 	b := &indirectValidationBuilder{device: halDevice}
 	iv, err := buildIndirectValidation(halDevice, limits, b)
 	if err != nil {
-		slog.Debug("indirect validation: creation failed, disabling", "error", err)
+		hal.Logger().Debug("indirect validation: creation failed, disabling", "error", err)
 		b.cleanup()
 		return nil
 	}

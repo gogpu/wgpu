@@ -9,6 +9,12 @@
 // Function pointers are loaded dynamically from vulkan-1.dll (Windows),
 // libvulkan.so.1 (Linux), MoltenVK (macOS), or libvulkan.so (Android).
 //
+// Caller contract: the vk wrappers take char* and T** parameters (names,
+// arrays of pointers such as ppEnabledExtensionNames, and the same fields in
+// create-info structs) as uintptr, which neither the compiler nor ffiEscape
+// tracks, so the caller keeps that memory alive and in place (heap, C or
+// global memory, runtime.KeepAlive past the call) for as long as Vulkan reads it.
+//
 // # Architecture
 //
 // The backend follows wgpu-hal patterns:

@@ -18,7 +18,6 @@ package software
 
 import (
 	"image"
-	"log/slog"
 	"runtime"
 	"sync"
 	"syscall"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/go-webgpu/goffi/ffi"
 	"github.com/go-webgpu/goffi/types"
+	"github.com/gogpu/wgpu/internal/hal"
 	"golang.org/x/sys/unix"
 )
 
@@ -198,7 +198,7 @@ func initWayland() {
 	if err != nil {
 		wlClientLib, err = ffi.LoadLibrary("libwayland-client.so")
 		if err != nil {
-			slog.Debug("software: Wayland blit unavailable — could not load libwayland-client", "error", err)
+			hal.Logger().Debug("software: Wayland blit unavailable — could not load libwayland-client", "error", err)
 			return
 		}
 	}
@@ -225,7 +225,7 @@ func initWayland() {
 	for _, s := range symbols {
 		*s.dst, err = ffi.GetSymbol(wlClientLib, s.name)
 		if err != nil {
-			slog.Debug("software: Wayland blit unavailable — missing symbol", "symbol", s.name, "error", err)
+			hal.Logger().Debug("software: Wayland blit unavailable — missing symbol", "symbol", s.name, "error", err)
 			return
 		}
 	}
@@ -242,7 +242,7 @@ func initWayland() {
 	for _, iface := range interfaces {
 		*iface.dst, err = ffi.GetSymbol(wlClientLib, iface.name)
 		if err != nil {
-			slog.Debug("software: Wayland blit unavailable — missing interface", "interface", iface.name, "error", err)
+			hal.Logger().Debug("software: Wayland blit unavailable — missing interface", "interface", iface.name, "error", err)
 			return
 		}
 	}
@@ -405,7 +405,7 @@ func initWayland() {
 	}
 
 	waylandReady = true
-	slog.Debug("software: Wayland SHM blit initialized")
+	hal.Logger().Debug("software: Wayland SHM blit initialized")
 }
 
 // obtainWlShm gets the wl_shm global by creating a wl_registry, listening
@@ -436,7 +436,7 @@ func obtainWlShm(display, shmQueue uintptr) (uintptr, uintptr) {
 	var wrapper uintptr
 	_, _ = ffi.CallFunction(&cifWlProxyCreateWrapper, symWlProxyCreateWrapper, unsafe.Pointer(&wrapper), wrapperArgs[:])
 	if wrapper == 0 {
-		slog.Warn("software: wl_proxy_create_wrapper failed")
+		hal.Logger().Warn("software: wl_proxy_create_wrapper failed")
 		return 0, 0
 	}
 	setQueueArgs := [2]unsafe.Pointer{
@@ -463,7 +463,7 @@ func obtainWlShm(display, shmQueue uintptr) (uintptr, uintptr) {
 	_, _ = ffi.CallFunction(&cifWlProxyWrapperDestroy, symWlProxyWrapperDestroy, nil, destroyWrapperArgs[:])
 
 	if registry == 0 {
-		slog.Warn("software: wl_display_get_registry failed")
+		hal.Logger().Warn("software: wl_display_get_registry failed")
 		return 0, 0
 	}
 
@@ -498,7 +498,7 @@ func obtainWlShm(display, shmQueue uintptr) (uintptr, uintptr) {
 	// Qt6 qwaylanddisplay.cpp and SDL3 SDL_waylandevents.c check errno here.
 	rtErrno, _ := ffi.CallFunction(&cifWlDisplayRoundtripQueue, symWlDisplayRoundtripQueue, unsafe.Pointer(&rtResult), roundtripArgs[:])
 	if rtResult < 0 {
-		slog.Warn("software: wl_display_roundtrip_queue failed (init registry)", "errno", rtErrno, "errstr", rtErrno.Error())
+		hal.Logger().Warn("software: wl_display_roundtrip_queue failed (init registry)", "errno", rtErrno, "errstr", rtErrno.Error())
 	}
 
 	pendingShmBindMu.Lock()
@@ -506,7 +506,7 @@ func obtainWlShm(display, shmQueue uintptr) (uintptr, uintptr) {
 	pendingShmBindMu.Unlock()
 
 	if shmName == 0 {
-		slog.Warn("software: wl_shm not found in registry")
+		hal.Logger().Warn("software: wl_shm not found in registry")
 		destroyArgs := [1]unsafe.Pointer{unsafe.Pointer(&registry)}
 		_, _ = ffi.CallFunction(&cifWlProxyDestroy, symWlProxyDestroy, nil, destroyArgs[:])
 		return 0, 0
@@ -523,7 +523,7 @@ func obtainWlShm(display, shmQueue uintptr) (uintptr, uintptr) {
 	var symVersioned unsafe.Pointer
 	symVersioned, _ = ffi.GetSymbol(wlClientLib, "wl_proxy_marshal_constructor_versioned")
 	if symVersioned == nil {
-		slog.Warn("software: wl_proxy_marshal_constructor_versioned not found")
+		hal.Logger().Warn("software: wl_proxy_marshal_constructor_versioned not found")
 		destroyArgs := [1]unsafe.Pointer{unsafe.Pointer(&registry)}
 		_, _ = ffi.CallFunction(&cifWlProxyDestroy, symWlProxyDestroy, nil, destroyArgs[:])
 		return 0, 0
@@ -556,7 +556,7 @@ func obtainWlShm(display, shmQueue uintptr) (uintptr, uintptr) {
 	var symShmInterface unsafe.Pointer
 	symShmInterface, _ = ffi.GetSymbol(wlClientLib, "wl_shm_interface")
 	if symShmInterface == nil {
-		slog.Warn("software: wl_shm_interface not found")
+		hal.Logger().Warn("software: wl_shm_interface not found")
 		destroyArgs := [1]unsafe.Pointer{unsafe.Pointer(&registry)}
 		_, _ = ffi.CallFunction(&cifWlProxyDestroy, symWlProxyDestroy, nil, destroyArgs[:])
 		return 0, 0
@@ -589,16 +589,16 @@ func obtainWlShm(display, shmQueue uintptr) (uintptr, uintptr) {
 	// Roundtrip on shmQueue to ensure bind completes.
 	rtErrno, _ = ffi.CallFunction(&cifWlDisplayRoundtripQueue, symWlDisplayRoundtripQueue, unsafe.Pointer(&rtResult), roundtripArgs[:])
 	if rtResult < 0 {
-		slog.Warn("software: wl_display_roundtrip_queue failed (init bind)", "errno", rtErrno, "errstr", rtErrno.Error())
+		hal.Logger().Warn("software: wl_display_roundtrip_queue failed (init bind)", "errno", rtErrno, "errstr", rtErrno.Error())
 	}
 
 	if shm == 0 {
-		slog.Warn("software: wl_registry_bind for wl_shm failed")
+		hal.Logger().Warn("software: wl_registry_bind for wl_shm failed")
 		destroyArgs := [1]unsafe.Pointer{unsafe.Pointer(&registry)}
 		_, _ = ffi.CallFunction(&cifWlProxyDestroy, symWlProxyDestroy, nil, destroyArgs[:])
 		return 0, 0
 	}
-	slog.Debug("software: wl_shm bound successfully", "shm", shm, "queue", "shmQueue")
+	hal.Logger().Debug("software: wl_shm bound successfully", "shm", shm, "queue", "shmQueue")
 	return shm, registry
 }
 
@@ -613,7 +613,7 @@ func createShmQueue(display uintptr) uintptr {
 	args := [1]unsafe.Pointer{unsafe.Pointer(&display)}
 	_, _ = ffi.CallFunction(&cifWlDisplayCreateQueue, symWlDisplayCreateQueue, unsafe.Pointer(&queue), args[:])
 	if queue == 0 {
-		slog.Warn("software: wl_display_create_queue failed for SHM buffers")
+		hal.Logger().Warn("software: wl_display_create_queue failed for SHM buffers")
 	}
 	return queue
 }
@@ -682,12 +682,12 @@ func waylandCreateShmBuffer(shm uintptr, width, height int32) *waylandShmBuffer 
 	// Create memfd.
 	fd, err := unix.MemfdCreate("gogpu-sw-blit", unix.MFD_CLOEXEC)
 	if err != nil {
-		slog.Warn("software: Wayland memfd_create failed", "error", err)
+		hal.Logger().Warn("software: Wayland memfd_create failed", "error", err)
 		return nil
 	}
 	if err := unix.Ftruncate(fd, int64(size)); err != nil {
 		_ = unix.Close(fd) // Best-effort cleanup; fd is invalid after ftruncate failure.
-		slog.Warn("software: Wayland ftruncate failed", "error", err)
+		hal.Logger().Warn("software: Wayland ftruncate failed", "error", err)
 		return nil
 	}
 
@@ -695,7 +695,7 @@ func waylandCreateShmBuffer(shm uintptr, width, height int32) *waylandShmBuffer 
 	data, err := unix.Mmap(fd, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		_ = unix.Close(fd) // Best-effort cleanup; mmap failed.
-		slog.Warn("software: Wayland mmap failed", "error", err)
+		hal.Logger().Warn("software: Wayland mmap failed", "error", err)
 		return nil
 	}
 
@@ -740,7 +740,7 @@ func waylandCreateShmBuffer(shm uintptr, width, height int32) *waylandShmBuffer 
 	if pool == 0 {
 		_ = unix.Munmap(data)
 		_ = unix.Close(fd)
-		slog.Warn("software: wl_shm_create_pool failed")
+		hal.Logger().Warn("software: wl_shm_create_pool failed")
 		return nil
 	}
 
@@ -793,7 +793,7 @@ func waylandCreateShmBuffer(shm uintptr, width, height int32) *waylandShmBuffer 
 		destroyPool(pool)
 		_ = unix.Munmap(data)
 		_ = unix.Close(fd)
-		slog.Warn("software: wl_shm_pool::create_buffer failed")
+		hal.Logger().Warn("software: wl_shm_pool::create_buffer failed")
 		return nil
 	}
 
@@ -942,7 +942,7 @@ func (s *Surface) waylandPresent(data []byte, width, height int32) {
 	var flushResult int32
 	flushErrno, _ := ffi.CallFunction(&cifWlDisplayFlush, symWlDisplayFlush, unsafe.Pointer(&flushResult), flushArgs[:])
 	if flushResult < 0 && flushErrno != syscall.EAGAIN {
-		slog.Warn("software: wl_display_flush failed", "errno", flushErrno, "errstr", flushErrno.Error())
+		hal.Logger().Warn("software: wl_display_flush failed", "errno", flushErrno, "errstr", flushErrno.Error())
 	}
 
 	waylandDispatchShmQueue(s.displayHandle, wl.shmQueue)
@@ -1014,7 +1014,7 @@ func (s *Surface) waylandPresentDamage(data []byte, width, height int32, rects [
 	var flushResult int32
 	flushErrno, _ := ffi.CallFunction(&cifWlDisplayFlush, symWlDisplayFlush, unsafe.Pointer(&flushResult), flushArgs[:])
 	if flushResult < 0 && flushErrno != syscall.EAGAIN {
-		slog.Warn("software: wl_display_flush failed (damage)", "errno", flushErrno, "errstr", flushErrno.Error())
+		hal.Logger().Warn("software: wl_display_flush failed (damage)", "errno", flushErrno, "errstr", flushErrno.Error())
 	}
 
 	// Dispatch pending release events on the SHM queue.
@@ -1120,7 +1120,7 @@ func waylandDispatchShmQueue(display, queue uintptr) {
 	var result int32
 	rtErrno, _ := ffi.CallFunction(&cifWlDisplayRoundtripQueue, symWlDisplayRoundtripQueue, unsafe.Pointer(&result), args[:])
 	if result < 0 {
-		slog.Warn("software: wl_display_roundtrip_queue failed (dispatch)", "errno", rtErrno, "errstr", rtErrno.Error())
+		hal.Logger().Warn("software: wl_display_roundtrip_queue failed (dispatch)", "errno", rtErrno, "errstr", rtErrno.Error())
 	}
 }
 

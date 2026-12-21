@@ -111,15 +111,15 @@ func TestRustPopLostFirst(t *testing.T) {
 }
 
 // TestRustPopClassifier pins the four-case classification on a settled pop:
-// captured nothing, captured, and the binding's own failure (where this build's
-// not-lost empty stack arrives).
+// captured nothing, captured, the live device's empty stack, and any other
+// binding failure.
 func TestRustPopClassifier(t *testing.T) {
-	e, err := classifyRustPop(rwgpu.ErrorTypeNoError, "", nil)
+	e, err := classifyRustPop(nil, nil)
 	if e != nil || err != nil {
 		t.Fatalf("no-error case = (%v, %v); want (nil, nil)", e, err)
 	}
 
-	e, err = classifyRustPop(rwgpu.ErrorTypeValidation, "bad", nil)
+	e, err = classifyRustPop(&rwgpu.GPUError{Type: rwgpu.ErrorFilterValidation, Message: "bad"}, nil)
 	if err != nil {
 		t.Fatalf("captured case error = %v; want nil", err)
 	}
@@ -127,8 +127,13 @@ func TestRustPopClassifier(t *testing.T) {
 		t.Fatalf("captured case = %+v; want Validation/bad", e)
 	}
 
-	bindingErr := errors.New("binding: empty stack")
-	e, err = classifyRustPop(rwgpu.ErrorTypeNoError, "", bindingErr)
+	e, err = classifyRustPop(nil, rwgpu.ErrErrorScopeEmpty)
+	if e != nil || !errors.Is(err, core.ErrErrorScopeEmpty) {
+		t.Fatalf("empty-stack case = (%v, %v); want (nil, core.ErrErrorScopeEmpty)", e, err)
+	}
+
+	bindingErr := errors.New("binding: other failure")
+	e, err = classifyRustPop(nil, bindingErr)
 	if e != nil {
 		t.Fatalf("binding-failure case error payload = %+v; want nil", e)
 	}

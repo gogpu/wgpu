@@ -103,6 +103,10 @@ type RenderPassEncoder interface {
 
 	// SetBindGroup sets a bind group for the given index.
 	// offsets are dynamic offsets for dynamic uniform/storage buffers.
+	// The offsets slice is the caller's and is valid only during the call:
+	// the core reuses its backing array for the next SetBindGroup. A backend
+	// that keeps the offsets past the call (to record or replay them) must
+	// copy them.
 	SetBindGroup(index uint32, group BindGroup, offsets []uint32)
 
 	// SetVertexBuffer sets a vertex buffer for the given slot.
@@ -160,6 +164,10 @@ type ComputePassEncoder interface {
 
 	// SetBindGroup sets a bind group for the given index.
 	// offsets are dynamic offsets for dynamic uniform/storage buffers.
+	// The offsets slice is the caller's and is valid only during the call:
+	// the core reuses its backing array for the next SetBindGroup. A backend
+	// that keeps the offsets past the call (to record or replay them) must
+	// copy them.
 	SetBindGroup(index uint32, group BindGroup, offsets []uint32)
 
 	// Dispatch dispatches compute work.
@@ -184,6 +192,11 @@ type RenderBundleEncoder interface {
 	SetPipeline(pipeline RenderPipeline)
 
 	// SetBindGroup sets a bind group for the given index.
+	// offsets are dynamic offsets for dynamic uniform/storage buffers.
+	// The offsets slice is the caller's and is valid only during the call:
+	// the core reuses its backing array for the next SetBindGroup. A backend
+	// that keeps the offsets past the call (to record or replay them) must
+	// copy them.
 	SetBindGroup(index uint32, group BindGroup, offsets []uint32)
 
 	// SetVertexBuffer sets a vertex buffer for the given slot.

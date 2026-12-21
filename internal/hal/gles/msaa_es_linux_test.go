@@ -121,7 +121,7 @@ func TestMSAAIsRenderbufferOnES(t *testing.T) {
 			ResolveTarget: resolveView,
 			LoadOp:        gputypes.LoadOpClear,
 			StoreOp:       gputypes.StoreOpStore,
-			ClearValue:    gputypes.Color{R: 1, G: 0.5, B: 0, A: 1},
+			ClearValue:    gputypes.Color{R: 1, G: 0.25, B: 0, A: 1},
 		}},
 	})
 	pass.End()
@@ -150,8 +150,10 @@ func TestMSAAIsRenderbufferOnES(t *testing.T) {
 	if err := dev.UnmapBuffer(staging); err != nil {
 		t.Fatalf("UnmapBuffer: %v", err)
 	}
-	// The clear value 1, 0.5, 0, 1 in RGBA8.
-	want := [4]byte{255, 128, 0, 255}
+	// The clear value 1, 0.25, 0, 1 in RGBA8. Not 0.5: 0.5*255 is 127.5, a
+	// tie the GL specification lets a driver round either way (NVIDIA gives
+	// 127, Mesa 128); 0.25*255 = 63.75 is 64 under any rounding to nearest.
+	want := [4]byte{255, 64, 0, 255}
 	for y := 0; y < 4; y++ {
 		for x := 0; x < 4; x++ {
 			i := y*bytesPerRow + x*4

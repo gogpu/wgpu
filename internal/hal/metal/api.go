@@ -7,6 +7,7 @@ package metal
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/gogpu/gputypes"
 	"github.com/gogpu/wgpu/internal/hal"
@@ -150,6 +151,11 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 					MaxComputeWorkgroupSizeY:          1024,
 					MaxComputeWorkgroupSizeZ:          1024,
 					MaxComputeWorkgroupsPerDimension:  65535,
+					// Metal has no device-wide cap on non-sampler bindings; the
+					// per-stage limits above bound them. Rust wgpu-hal reports
+					// u32::MAX (metal/adapter.rs). Left unset, the field was 0
+					// and RequestDevice refused gputypes.DefaultLimits() (#471).
+					MaxNonSamplerBindings: math.MaxUint32,
 				},
 				AlignmentsMask: hal.Alignments{
 					BufferCopyOffset: 4,

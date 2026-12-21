@@ -811,6 +811,17 @@ func (c *Context) TexSubImage2D(target uint32, level int32, xoffset, yoffset, wi
 		uintptr(format), uintptr(typ), uintptr(pixels))
 }
 
+// TexSubImage2DFromBuffer is TexSubImage2D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the pixels at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) TexSubImage2DFromBuffer(target uint32, level int32, xoffset, yoffset, width, height int32, format, typ uint32, offset uintptr) {
+	syscall.SyscallN(c.glTexSubImage2D, uintptr(target), uintptr(level),
+		uintptr(xoffset), uintptr(yoffset), uintptr(width), uintptr(height),
+		uintptr(format), uintptr(typ), offset)
+}
+
 func (c *Context) GenerateMipmap(target uint32) {
 	syscall.SyscallN(c.glGenerateMipmap, uintptr(target))
 }
@@ -858,6 +869,21 @@ func (c *Context) TexSubImage3D(target uint32, level, xoffset, yoffset, zoffset,
 		uintptr(xoffset), uintptr(yoffset), uintptr(zoffset),
 		uintptr(width), uintptr(height), uintptr(depth),
 		uintptr(format), uintptr(typ), uintptr(pixels))
+}
+
+// TexSubImage3DFromBuffer is TexSubImage3D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the pixels at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) TexSubImage3DFromBuffer(target uint32, level, xoffset, yoffset, zoffset, width, height, depth int32, format, typ uint32, offset uintptr) {
+	if c.glTexSubImage3D == 0 {
+		return
+	}
+	syscall.SyscallN(c.glTexSubImage3D, uintptr(target), uintptr(level),
+		uintptr(xoffset), uintptr(yoffset), uintptr(zoffset),
+		uintptr(width), uintptr(height), uintptr(depth),
+		uintptr(format), uintptr(typ), offset)
 }
 
 // HasCompressedTextures reports whether the context resolved the functions
@@ -909,6 +935,20 @@ func (c *Context) CompressedTexSubImage2D(target uint32, level, xoffset, yoffset
 		uintptr(format), uintptr(imageSize), uintptr(data))
 }
 
+// CompressedTexSubImage2DFromBuffer is CompressedTexSubImage2D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the blocks at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) CompressedTexSubImage2DFromBuffer(target uint32, level, xoffset, yoffset, width, height int32, format uint32, imageSize int32, offset uintptr) {
+	if c.glCompressedTexSubImage2D == 0 {
+		return
+	}
+	syscall.SyscallN(c.glCompressedTexSubImage2D, uintptr(target), uintptr(level),
+		uintptr(xoffset), uintptr(yoffset), uintptr(width), uintptr(height),
+		uintptr(format), uintptr(imageSize), offset)
+}
+
 // CompressedTexSubImage3D writes imageSize bytes of blocks into a box of one
 // level of a 3D or 2D array texture. data is client memory, or a byte offset
 // when a PIXEL_UNPACK_BUFFER is bound. No-op if not supported
@@ -921,6 +961,21 @@ func (c *Context) CompressedTexSubImage3D(target uint32, level, xoffset, yoffset
 		uintptr(xoffset), uintptr(yoffset), uintptr(zoffset),
 		uintptr(width), uintptr(height), uintptr(depth),
 		uintptr(format), uintptr(imageSize), uintptr(data))
+}
+
+// CompressedTexSubImage3DFromBuffer is CompressedTexSubImage3D with a PIXEL_UNPACK_BUFFER bound: GL reads
+// the blocks at byte offset into that buffer, which it takes in the pointer
+// argument. The offset stays a uintptr all the way to the call: a value below
+// 4096 held in an unsafe.Pointer makes the runtime throw "invalid pointer
+// found on stack" if the goroutine's stack is copied while it is live.
+func (c *Context) CompressedTexSubImage3DFromBuffer(target uint32, level, xoffset, yoffset, zoffset, width, height, depth int32, format uint32, imageSize int32, offset uintptr) {
+	if c.glCompressedTexSubImage3D == 0 {
+		return
+	}
+	syscall.SyscallN(c.glCompressedTexSubImage3D, uintptr(target), uintptr(level),
+		uintptr(xoffset), uintptr(yoffset), uintptr(zoffset),
+		uintptr(width), uintptr(height), uintptr(depth),
+		uintptr(format), uintptr(imageSize), offset)
 }
 
 // FramebufferTextureLayer attaches one layer (a depth slice of a 3D texture

@@ -109,7 +109,7 @@ WEBGPU_DIR=/path/to/go-webgpu-webgpu \
 WEBGPU_EXPECTED_HEAD=a801aed7399042e5564ef76fc9f075da5cb70081 \
 WEBGPU_EXPECTED_PATCH=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 \
 ANDROID_NDK_HOME=/path/to/android-ndk-r29 \
-GOTOOLCHAIN=go1.26.5 \
+GOTOOLCHAIN=local \
 ./scripts/check-android-arm64-preview.sh
 ```
 
@@ -120,8 +120,8 @@ each headless example; checks the generated Go and NDK C ABI layouts; and
 audits both ELF dependency sets. It requires Bionic `libc.so`/`libdl.so`,
 confirms `libvulkan.so` for the default backend and `libwgpu_native.so` for the
 Rust backend, and rejects glibc sonames, standalone `libpthread`, desktop WSI,
-GLES, and software fallback. Current CI repeats both lanes with Go 1.25.12 and
-Go 1.26.5 against that goffi release and the exact clean webgpu#24 head.
+GLES, and software fallback. Current CI runs the lane against that goffi
+release and the exact clean webgpu#24 head.
 
 These are deterministic cross-build and binary-shape checks. They do not prove
 process startup, adapter enumeration, surface creation, rendering,

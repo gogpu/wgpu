@@ -7,6 +7,7 @@ package allbackends_test
 
 import (
 	"encoding/binary"
+	"math"
 
 	"github.com/gogpu/gputypes"
 )
@@ -40,6 +41,14 @@ const (
 	bcUnorm8Error = 1.0 / 255
 	// bcSnorm8Error is one 8-bit snorm code.
 	bcSnorm8Error = 1.0 / 127
+	// bcEndpointSpreadError is the share of the endpoints' distance that
+	// D3D11.3 section 19.5.3 adds to absolute_error for every BC1-BC5 texel:
+	// "| generated - reference | < absolute_error + 0.03 * MAX(|endpoint_0 -
+	// endpoint_1|, |endpoint_0_promoted - endpoint_1_promoted|)". It is what
+	// lets a decoder interpolate with reduced-precision weights: NVIDIA
+	// (RTX 3070 Ti, Vulkan and OpenGL alike) is up to four codes off the
+	// formula on BC1 blocks with distant endpoints, and Mesa's llvmpipe two.
+	bcEndpointSpreadError = 0.03
 	// bcExactError is what "must be exact" allows of a float32 result: the
 	// nearest float32 of the value, or one computed as k * (1/n), two ulps
 	// at most below 1.
@@ -57,6 +66,9 @@ type idealChannel struct {
 	// interp marks a value interpolated between the two endpoints,
 	// as opposed to an endpoint or a constant.
 	interp bool
+	// spread is |endpoint0 - endpoint1| of an interpolated value, which
+	// widens what a decoder may return (bcEndpointSpreadError).
+	spread float64
 }
 
 // idealTexel is the ideal RGBA of one texel.
@@ -129,7 +141,7 @@ func idealBC1Color(b []byte, t int, bc1 bool) idealTexel {
 		default:
 			v = (e0[i] + e1[i]) / 2
 		}
-		tx[i] = idealChannel{want: v, tol: bcUnorm8Error, interp: interp}
+		tx[i] = idealChannel{want: v, tol: bcUnorm8Error, interp: interp, spread: math.Abs(e0[i] - e1[i])}
 		if v == 0 || v == 1 {
 			tx[i].tol = bcExactError
 		}
@@ -179,13 +191,13 @@ func bc4Palette(r0, r1 float64, eight bool, code int, rmin, rmax, tol float64) i
 		return endpoint(r1)
 	case eight:
 		v := (float64(8-code)*r0 + float64(code-1)*r1) / 7
-		return idealChannel{want: v, tol: tol, interp: true}
+		return idealChannel{want: v, tol: tol, interp: true, spread: math.Abs(r0 - r1)}
 	case code == 6:
 		return exactChannel(rmin)
 	case code == 7:
 		return exactChannel(rmax)
 	default:
 		v := (float64(6-code)*r0 + float64(code-1)*r1) / 5
-		return idealChannel{want: v, tol: tol, interp: true}
+		return idealChannel{want: v, tol: tol, interp: true, spread: math.Abs(r0 - r1)}
 	}
 }

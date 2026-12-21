@@ -23,6 +23,7 @@ import (
 
 	"github.com/go-webgpu/goffi/ffi"
 	"github.com/go-webgpu/goffi/types"
+	"github.com/gogpu/wgpu/internal/hal"
 )
 
 // platformBlit is a no-op on platforms without native blit support.
@@ -87,7 +88,7 @@ func (p *platformBlit) init() (err error) {
 func (p *platformBlit) onceInit() bool {
 	p.once.Do(func() {
 		if err := p.init(); err != nil {
-			slog.Debug("software: failed to initialize objc binding", slog.Any("error", err))
+			hal.Logger().Debug("software: failed to initialize objc binding", slog.Any("error", err))
 		}
 	})
 
@@ -174,7 +175,7 @@ func (s *Surface) blitDamageRectsToWindow(src []byte, w, h int32, rects []image.
 func createCGImageByFramebuffer(cg *coreGraphics, colorSpace cgColorSpace, data []byte, width, height int32) (img cgImage, release func()) {
 	dataProvider, err := cg.DataProviderCreateWithData(objcAnyOpaqueNil, objcAnyOpaqueFromPointer(unsafe.Pointer(unsafe.SliceData(data))), uintptr(len(data)), objcAnyOpaqueNil)
 	if err != nil {
-		slog.Debug("software: failed to create CGDataProvider", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to create CGDataProvider", slog.Any("error", err))
 		return
 	}
 
@@ -184,19 +185,19 @@ func createCGImageByFramebuffer(cg *coreGraphics, colorSpace cgColorSpace, data 
 	img, err = cg.ImageCreate(uintptr(width), uintptr(height), 8, 32, 4*uintptr(width), colorSpace, binfo, dataProvider, objcAnyOpaqueNil, false, cgColorRenderingIntentDefault)
 	if err != nil {
 		if releaseErr := cg.DataProviderRelease(dataProvider); releaseErr != nil {
-			slog.Debug("software: failed to release CGDataProvider", slog.Any("error", releaseErr))
+			hal.Logger().Debug("software: failed to release CGDataProvider", slog.Any("error", releaseErr))
 		}
 
-		slog.Debug("software: failed to create CGImage", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to create CGImage", slog.Any("error", err))
 		return
 	}
 
 	release = func() {
 		if releaseErr := cg.DataProviderRelease(dataProvider); releaseErr != nil {
-			slog.Debug("software: failed to release CGDataProvider", slog.Any("error", releaseErr))
+			hal.Logger().Debug("software: failed to release CGDataProvider", slog.Any("error", releaseErr))
 		}
 		if releaseErr := cg.ImageRelease(img); releaseErr != nil {
-			slog.Debug("software: failed to release CGImage", slog.Any("error", releaseErr))
+			hal.Logger().Debug("software: failed to release CGImage", slog.Any("error", releaseErr))
 		}
 	}
 
@@ -205,7 +206,7 @@ func createCGImageByFramebuffer(cg *coreGraphics, colorSpace cgColorSpace, data 
 
 func blitDamageRectsToWindowCALayer(objc *objcReflect, l caLayer, img cgImage, w, h int32, rects []image.Rectangle) {
 	if err := l.SetContents(objc, img.objcAnyOpaque); err != nil {
-		slog.Debug("software: failed to [caLayer setContents: img]", slog.Any("error", err), slog.Any("img", img))
+		hal.Logger().Debug("software: failed to [caLayer setContents: img]", slog.Any("error", err), slog.Any("img", img))
 		return
 	}
 
@@ -226,7 +227,7 @@ func blitDamageRectsToWindowCALayer(objc *objcReflect, l caLayer, img cgImage, w
 
 		err := l.SetNeedsDisplayInRect(objc, cgr)
 		if err != nil {
-			slog.Debug("software: failed to [caLayer setNeedsDisplayInRect:cgRect]", slog.Any("error", err), slog.Any("cgRect", cgr))
+			hal.Logger().Debug("software: failed to [caLayer setNeedsDisplayInRect:cgRect]", slog.Any("error", err), slog.Any("cgRect", cgr))
 			continue
 		}
 	}
@@ -235,13 +236,13 @@ func blitDamageRectsToWindowCALayer(objc *objcReflect, l caLayer, img cgImage, w
 func isCAMetalLayer(objc *objcReflect, l caLayer) bool {
 	clsCAMetalLayer, err := objc.LookUpClass("CAMetalLayer")
 	if err != nil {
-		slog.Debug("software: failed to get CAMetalLayer class", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to get CAMetalLayer class", slog.Any("error", err))
 		return false
 	}
 
 	lClass, err := objc.GetClass(l.objcAnyOpaque)
 	if err != nil {
-		slog.Debug("software: failed to get object class", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to get object class", slog.Any("error", err))
 		return false
 	}
 
@@ -252,20 +253,20 @@ func initCAMetalLayer(objc *objcReflect, device mtlDevice, colorSpace cgColorSpa
 	ml := caMetalLayer{l}
 	d, err := ml.Device(objc)
 	if err != nil {
-		slog.Debug("software: failed to get device", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to get device", slog.Any("error", err))
 	} else if d.IsSamePointer(&objcAnyOpaqueNil) {
 		d = device
 		if err := ml.SetDevice(objc, d); err != nil {
-			slog.Debug("software: failed to set device", slog.Any("error", err))
+			hal.Logger().Debug("software: failed to set device", slog.Any("error", err))
 		}
 	}
 
 	col, err := ml.ColorSpace(objc)
 	if err != nil {
-		slog.Debug("software: failed to get colorspace", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to get colorspace", slog.Any("error", err))
 	} else if col.IsSamePointer(&objcAnyOpaqueNil) {
 		if err := ml.SetColorSpace(objc, colorSpace); err != nil {
-			slog.Debug("software: failed to set colorspace", slog.Any("error", err))
+			hal.Logger().Debug("software: failed to set colorspace", slog.Any("error", err))
 		}
 	}
 
@@ -274,12 +275,12 @@ func initCAMetalLayer(objc *objcReflect, device mtlDevice, colorSpace cgColorSpa
 
 func blitFramebufferToWindowCALayer(objc *objcReflect, layer caLayer, img cgImage) {
 	if err := layer.SetContents(objc, img.objcAnyOpaque); err != nil {
-		slog.Debug("software: failed to [caLayer setContents: img]", slog.Any("error", err), slog.Any("img", img))
+		hal.Logger().Debug("software: failed to [caLayer setContents: img]", slog.Any("error", err), slog.Any("img", img))
 		return
 	}
 
 	if err := layer.SetNeedsDisplay(objc); err != nil {
-		slog.Debug("software: failed to set NeedsDisplay", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to set NeedsDisplay", slog.Any("error", err))
 		return
 	}
 }
@@ -289,19 +290,19 @@ func blitFramebufferToWindowMetal(objc *objcReflect, queue mtlCommandQueue, laye
 		Width:  float64(w),
 		Height: float64(h),
 	}); err != nil {
-		slog.Debug("software: failed to [caMetalLayer setDrawableSize:size]", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to [caMetalLayer setDrawableSize:size]", slog.Any("error", err))
 		return
 	}
 
 	dr, err := layer.NextDrawable(objc)
 	if err != nil || dr.IsSamePointer(&objcAnyOpaqueNil) {
-		slog.Debug("software: failed to [caMetalLayer nextDrawable]", slog.Any("error", err), slog.Any("dr", dr))
+		hal.Logger().Debug("software: failed to [caMetalLayer nextDrawable]", slog.Any("error", err), slog.Any("dr", dr))
 		return
 	}
 
 	tex, err := dr.Texture(objc)
 	if err != nil || tex.IsSamePointer(&objcAnyOpaqueNil) {
-		slog.Debug("software: failed to [caMetalDrawable texture]", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to [caMetalDrawable texture]", slog.Any("error", err))
 		return
 	}
 
@@ -320,28 +321,28 @@ func blitFramebufferToWindowMetal(objc *objcReflect, queue mtlCommandQueue, laye
 
 	err = tex.ReplaceRegion_MipmapLevel_WithBytes_BytesPerRow(objc, region, 0, data, bytesPerRow)
 	if err != nil {
-		slog.Debug("software: failed to [mtlTexture replaceRegion:mipmapLevel:withBytes:bytesPerRow:]", slog.Any("region", region), slog.Any("bytesPerRow", bytesPerRow))
+		hal.Logger().Debug("software: failed to [mtlTexture replaceRegion:mipmapLevel:withBytes:bytesPerRow:]", slog.Any("region", region), slog.Any("bytesPerRow", bytesPerRow))
 		return
 	}
 
 	buf, err := queue.CommandBuffer(objc)
 	if err != nil {
-		slog.Debug("software: failed to [mtlQueue commandBuffer]", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to [mtlQueue commandBuffer]", slog.Any("error", err))
 		return
 	}
 
 	if err := buf.PresentDrawable(objc, dr); err != nil {
-		slog.Debug("software: failed to [mtlCommandBuffer presentDrawable:nextDrawable]", slog.Any("error", err), slog.Any("nextDrawable", dr))
+		hal.Logger().Debug("software: failed to [mtlCommandBuffer presentDrawable:nextDrawable]", slog.Any("error", err), slog.Any("nextDrawable", dr))
 		return
 	}
 
 	if err := buf.Commit(objc); err != nil {
-		slog.Debug("software: failed to [mtlCommandBufer commit]", slog.Any("error", err))
+		hal.Logger().Debug("software: failed to [mtlCommandBufer commit]", slog.Any("error", err))
 		return
 	}
 
 	if err := layer.SetNeedsDisplay(objc); err != nil {
-		slog.Debug("software: failed set needsDisplay", slog.Any("error", err))
+		hal.Logger().Debug("software: failed set needsDisplay", slog.Any("error", err))
 		return
 	}
 }
@@ -568,7 +569,7 @@ func (m *mtlTexture) Width(objc *objcReflect) (w uint64, err error) {
 		return 0, err
 	}
 
-	slog.Debug("software: width ret", slog.Any("ret", ret))
+	hal.Logger().Debug("software: width ret", slog.Any("ret", ret))
 
 	return uint64(ret.data), nil
 }

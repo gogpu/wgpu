@@ -58,6 +58,7 @@ func (m *mockSurfaceTexture) AddPendingRef()                      {}
 func (m *mockSurfaceTexture) DecPendingRef()                      {}
 
 func TestRegisterBackend(t *testing.T) {
+	hal.RestoreBackendsAfter(t)
 	// Register a custom backend
 	mock := &mockBackend{variant: gputypes.BackendVulkan}
 	hal.RegisterBackend(mock)
@@ -73,6 +74,7 @@ func TestRegisterBackend(t *testing.T) {
 }
 
 func TestRegisterBackend_Replacement(t *testing.T) {
+	hal.RestoreBackendsAfter(t)
 	// Register initial backend
 	mock1 := &mockBackend{variant: gputypes.BackendMetal}
 	hal.RegisterBackend(mock1)
@@ -162,6 +164,7 @@ func TestAvailableBackends(t *testing.T) {
 }
 
 func TestAvailableBackends_AfterRegistration(t *testing.T) {
+	hal.RestoreBackendsAfter(t)
 	// Get initial count
 	initialBackends := hal.AvailableBackends()
 	initialCount := len(initialBackends)
@@ -193,6 +196,7 @@ func TestAvailableBackends_AfterRegistration(t *testing.T) {
 }
 
 func TestConcurrentAccess(t *testing.T) {
+	hal.RestoreBackendsAfter(t)
 	// Test concurrent registration and retrieval
 	done := make(chan bool, 2)
 

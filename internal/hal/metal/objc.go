@@ -837,6 +837,9 @@ func getCompletedHandlerBlockInvoke() uintptr {
 				return 0
 			}
 			blockID := val.(uint64)
+			// Forget the address before blockPinRegistry.Delete below: the block
+			// must still be pinned while its address leaves the map.
+			blockPtrToID.Delete(blockPtr)
 
 			hal.Logger().Debug("metal: completion handler fired", "blockID", blockID)
 
@@ -939,6 +942,9 @@ func getFrameCompletionBlockInvoke() uintptr {
 				return 0
 			}
 			blockID := val.(uint64)
+			// Forget the address before blockPinRegistry.Delete below: the block
+			// must still be pinned while its address leaves the map.
+			blockPtrToID.Delete(blockPtr)
 
 			hal.Logger().Debug("metal: frame completion fired", "blockID", blockID)
 
@@ -1053,6 +1059,9 @@ func getGPUCompletionBlockInvoke() uintptr {
 				return 0
 			}
 			blockID := val.(uint64)
+			// Forget the address before blockPinRegistry.Delete below: the block
+			// must still be pinned while its address leaves the map.
+			blockPtrToID.Delete(blockPtr)
 
 			hal.Logger().Debug("metal: GPU completion tracking fired", "blockID", blockID)
 

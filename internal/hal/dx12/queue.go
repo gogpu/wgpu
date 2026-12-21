@@ -36,8 +36,11 @@ type queueState struct {
 
 	preambleInFlight []preambleInFlight
 	preambleIdle     []preambleInFlight
-	preambleOps      preambleNativeOps
-	oneShotsInFlight []oneShotInFlight
+	// A single multi-pass submission may need several independent lists.
+	// Keep at most four pairs per in-flight frame and grow only on demand.
+	preamblesPerFrame int
+	preambleOps       preambleNativeOps
+	oneShotsInFlight  []oneShotInFlight
 }
 
 type preambleInFlight struct {
@@ -162,19 +165,11 @@ func (q *Queue) submitLocked(commandBuffers []hal.CommandBuffer) (uint64, error)
 		return 0, nil
 	}
 
-	// Convert command buffers and collect their command-local summaries.
-	summaries := make([]commandStateSummary, 0)
-	for _, cb := range commandBuffers {
-		dx12CB, ok := cb.(*CommandBuffer)
-		if !ok || dx12CB == nil || dx12CB.cmdList == nil {
-			return 0, fmt.Errorf("dx12: command buffer is not a DX12 command buffer")
-		}
-		summaries = append(summaries, dx12CB.stateSummaries...)
+	commands, err := commandSummariesInOrder(commandBuffers)
+	if err != nil {
+		return 0, err
 	}
-
-	scheduled := q.snapshotScheduledStates(summaries)
-	commands := commandSummariesInOrder(commandBuffers)
-	preambles, finalStates := planSubmissionState(scheduled, commands)
+	preambles, finalStates := planSubmissionState(commands)
 	nativePreambles := make([]preambleInFlight, 0)
 	executionLists := make([]*d3d12.ID3D12GraphicsCommandList, 0, len(commandBuffers)+len(preambles))
 	for i, cb := range commandBuffers {
@@ -200,7 +195,7 @@ func (q *Queue) submitLocked(commandBuffers []hal.CommandBuffer) (uint64, error)
 	if reason := q.device.raw.GetDeviceRemovedReason(); reason != nil {
 		q.device.logDREDBreadcrumbs()
 		q.retainPreamblesWithoutFence(nativePreambles)
-		return 0, fmt.Errorf("dx12: device removed after ExecuteCommandLists: %w", reason)
+		return 0, deviceRemovedError(q.device.debugStep.Load(), "ExecuteCommandLists", reason)
 	}
 	q.commitScheduledStates(finalStates)
 
@@ -218,10 +213,7 @@ func (q *Queue) submitLocked(commandBuffers []hal.CommandBuffer) (uint64, error)
 		return 0, err
 	}
 	submission := q.device.currentFrameFenceValue()
-	for i := range nativePreambles {
-		nativePreambles[i].submission = submission
-	}
-	q.state.preambleInFlight = append(q.state.preambleInFlight, nativePreambles...)
+	q.trackSubmittedPreambles(submission, nativePreambles)
 
 	hal.Logger().Debug("dx12: command list submitted",
 		"cmdLists", len(executionLists),
@@ -229,6 +221,16 @@ func (q *Queue) submitLocked(commandBuffers []hal.CommandBuffer) (uint64, error)
 	)
 
 	return submission, nil
+}
+
+const maxPreamblesPerFrame = 4
+
+func (q *Queue) trackSubmittedPreambles(submission uint64, preambles []preambleInFlight) {
+	for i := range preambles {
+		preambles[i].submission = submission
+	}
+	q.state.preamblesPerFrame = max(q.state.preamblesPerFrame, min(len(preambles), maxPreamblesPerFrame))
+	q.state.preambleInFlight = append(q.state.preambleInFlight, preambles...)
 }
 
 func (q *Queue) releaseBuiltPreambles(preambles []preambleInFlight) {
@@ -249,39 +251,24 @@ func (q *Queue) lockOpen() error {
 	return nil
 }
 
-func commandSummariesInOrder(commandBuffers []hal.CommandBuffer) []commandStateSummary {
-	var summaries []commandStateSummary
-	for commandIndex, commandBuffer := range commandBuffers {
+// Validate the full submission and size the one ordered summary slice.
+func commandSummariesInOrder(commandBuffers []hal.CommandBuffer) ([]commandStateSummary, error) {
+	n := 0
+	for _, commandBuffer := range commandBuffers {
 		cb, ok := commandBuffer.(*CommandBuffer)
-		if !ok || cb == nil {
-			continue
+		if !ok || cb == nil || cb.cmdList == nil {
+			return nil, fmt.Errorf("dx12: command buffer is not a DX12 command buffer")
 		}
-		for _, summary := range cb.stateSummaries {
+		n += len(cb.stateSummaries)
+	}
+	summaries := make([]commandStateSummary, 0, n)
+	for commandIndex, commandBuffer := range commandBuffers {
+		for _, summary := range commandBuffer.(*CommandBuffer).stateSummaries {
 			summary.commandIndex = commandIndex
 			summaries = append(summaries, summary)
 		}
 	}
-	return summaries
-}
-
-func (q *Queue) snapshotScheduledStates(summaries []commandStateSummary) map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES {
-	scheduled := make(map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES)
-	for _, summary := range summaries {
-		states := scheduled[summary.resource]
-		if states == nil {
-			states = make(map[uint32]d3d12.D3D12_RESOURCE_STATES)
-			scheduled[summary.resource] = states
-		}
-		switch resource := summary.resource.(type) {
-		case *Buffer:
-			states[0] = resource.scheduledStateSnapshot()
-		case *Texture:
-			for _, state := range summary.states {
-				states[state.subresource] = resource.scheduledStateSnapshot(state.subresource)
-			}
-		}
-	}
-	return scheduled
+	return summaries, nil
 }
 
 func (q *Queue) commitScheduledStates(final map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES) {
@@ -292,25 +279,7 @@ func (q *Queue) commitScheduledStates(final map[any]map[uint32]d3d12.D3D12_RESOU
 				typed.commitScheduledState(state)
 			}
 		case *Texture:
-			allStates := typed.scheduledStateSnapshotAll()
-			count := int(typed.subresourceCount())
-			if len(allStates) < count {
-				fallback := d3d12.D3D12_RESOURCE_STATE_COMMON
-				if len(allStates) > 0 {
-					fallback = allStates[0]
-				}
-				oldLen := len(allStates)
-				allStates = append(allStates, make([]d3d12.D3D12_RESOURCE_STATES, count-oldLen)...)
-				for i := oldLen; i < len(allStates); i++ {
-					allStates[i] = fallback
-				}
-			}
-			for subresource, state := range states {
-				if int(subresource) < len(allStates) {
-					allStates[subresource] = state
-				}
-			}
-			typed.commitScheduledStates(allStates)
+			typed.commitScheduledStates(states)
 		}
 	}
 }
@@ -402,7 +371,7 @@ func (q *Queue) releaseCompletedPreambles(completed uint64) {
 	for _, preamble := range q.state.preambleInFlight {
 		if preamble.submission != 0 && preamble.submission <= completed {
 			preamble.submission = 0
-			if len(q.state.preambleIdle) < maxFramesInFlight {
+			if len(q.state.preambleIdle) < maxFramesInFlight*max(1, q.state.preamblesPerFrame) {
 				q.state.preambleIdle = append(q.state.preambleIdle, preamble)
 			} else {
 				q.state.releasePreamble(preamble)
@@ -817,11 +786,11 @@ func (q *Queue) Present(surface hal.Surface, _ hal.SurfaceTexture, damageRects [
 			DirtyRects:      &rects[0],
 		}
 		if err := dx12Surface.swapchain.Present1(syncInterval, presentFlags, &params); err != nil {
-			return fmt.Errorf("dx12: Present1 failed: %w", err)
+			return presentError(q.device.debugStep.Load(), "Present1", err)
 		}
 	} else {
 		if err := dx12Surface.swapchain.Present(syncInterval, presentFlags); err != nil {
-			return fmt.Errorf("dx12: Present failed: %w", err)
+			return presentError(q.device.debugStep.Load(), "Present", err)
 		}
 	}
 
@@ -838,6 +807,17 @@ func (q *Queue) Present(surface hal.Surface, _ hal.SurfaceTexture, damageRects [
 	q.device.DrainDebugMessages()
 
 	return nil
+}
+
+// presentError wraps the error of a failed present call at step. A lost
+// device, as dxgi.IsDeviceRemovedError judges it (removed, hung or reset, or a
+// driver internal error), is wrapped as deviceRemovedError wraps it, so
+// errors.Is matches hal.ErrDeviceLost as well as the HRESULT.
+func presentError(step int64, call string, err error) error {
+	if dxgi.IsDeviceRemovedError(err) {
+		return deviceRemovedError(step, call, err)
+	}
+	return fmt.Errorf("dx12: %s failed: %w", call, err)
 }
 
 // GetTimestampPeriod returns the timestamp period in nanoseconds.

@@ -214,5 +214,4 @@ Key differences from WebGPU:
 ---
 
 **Platform:** Windows 10+ (64-bit)
-**Go Version:** 1.25+
 **Vulkan Version:** 1.2+

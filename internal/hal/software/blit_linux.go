@@ -15,7 +15,6 @@ package software
 
 import (
 	"image"
-	"log/slog"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -104,7 +103,7 @@ func initX11() {
 	if err != nil {
 		x11Lib, err = ffi.LoadLibrary("libX11.so")
 		if err != nil {
-			slog.Debug("software: X11 blit unavailable — could not load libX11", "error", err)
+			hal.Logger().Debug("software: X11 blit unavailable — could not load libX11", "error", err)
 			return
 		}
 	}
@@ -199,7 +198,7 @@ func initX11() {
 	}
 
 	x11Ready = true
-	slog.Debug("software: X11 blit initialized — XPutImage path available")
+	hal.Logger().Debug("software: X11 blit initialized — XPutImage path available")
 }
 
 // platformBlit holds platform-specific blit resources for Linux.
@@ -317,7 +316,7 @@ func (s *Surface) blitFramebufferToWindow(data []byte, width, height int32) {
 		}
 		_, _ = ffi.CallFunction(&cifXCreateGC, symXCreateGC, unsafe.Pointer(&gc), args[:])
 		if gc == 0 {
-			slog.Warn("software: XCreateGC failed — blit skipped")
+			hal.Logger().Warn("software: XCreateGC failed — blit skipped")
 			return
 		}
 		s.gc = gc
@@ -352,7 +351,7 @@ func (s *Surface) blitFramebufferToWindow(data []byte, width, height int32) {
 	initArgs := [1]unsafe.Pointer{unsafe.Pointer(&imagePtr)}
 	_, _ = ffi.CallFunction(&cifXInitImage, symXInitImage, unsafe.Pointer(&status), initArgs[:])
 	if status == 0 {
-		slog.Warn("software: XInitImage failed — blit skipped")
+		hal.Logger().Warn("software: XInitImage failed — blit skipped")
 		return
 	}
 
@@ -422,7 +421,7 @@ func (s *Surface) blitDamageRectsToWindow(data []byte, width, height int32, rect
 		}
 		_, _ = ffi.CallFunction(&cifXCreateGC, symXCreateGC, unsafe.Pointer(&gc), args[:])
 		if gc == 0 {
-			slog.Warn("software: XCreateGC failed — damage blit skipped")
+			hal.Logger().Warn("software: XCreateGC failed — damage blit skipped")
 			return
 		}
 		s.gc = gc
@@ -453,7 +452,7 @@ func (s *Surface) blitDamageRectsToWindow(data []byte, width, height int32, rect
 	initArgs := [1]unsafe.Pointer{unsafe.Pointer(&imagePtr)}
 	_, _ = ffi.CallFunction(&cifXInitImage, symXInitImage, unsafe.Pointer(&status), initArgs[:])
 	if status == 0 {
-		slog.Warn("software: XInitImage failed — damage blit skipped")
+		hal.Logger().Warn("software: XInitImage failed — damage blit skipped")
 		return
 	}
 

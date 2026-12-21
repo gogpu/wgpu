@@ -55,6 +55,20 @@ func (s *Snatchable[T]) Get(_ SnatchGuard) *T {
 	return s.value
 }
 
+// GetExclusive returns a pointer to the wrapped value if it hasn't been
+// snatched, for a caller that holds the exclusive guard. While that guard is
+// held nothing else can snatch the value, so the result stays valid until the
+// guard is released.
+func (s *Snatchable[T]) GetExclusive(_ ExclusiveSnatchGuard) *T {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.snatched {
+		return nil
+	}
+	return s.value
+}
+
 // Snatch takes ownership of the wrapped value for destruction.
 // Returns the value if it hasn't been snatched yet, nil otherwise.
 //

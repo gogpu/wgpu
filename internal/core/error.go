@@ -1118,6 +1118,13 @@ const (
 	// subset of its layers. WebGPU compatibility mode has the same rules
 	// (textureBindingViewDimension; whole-array views only).
 	CreateBindGroupErrorTextureViewNotSampleable
+	// CreateBindGroupErrorDeviceMismatch indicates a bound resource belongs
+	// to a different device than the bind group (Rust same_device).
+	CreateBindGroupErrorDeviceMismatch
+	// CreateBindGroupErrorMissingTLASVertexReturn indicates a TLAS without
+	// ASFlagAllowRayHitVertexReturn is bound to a layout entry with
+	// VertexReturn (Rust CreateBindGroupError::MissingTLASVertexReturn).
+	CreateBindGroupErrorMissingTLASVertexReturn
 )
 
 // CreateBindGroupError represents an error during bind group creation.
@@ -1135,6 +1142,7 @@ type CreateBindGroupError struct {
 	MaxSize        uint64 // maximum allowed binding size (for BindingSizeTooLarge)
 	Alignment      uint64 // required alignment (for alignment errors)
 	MinBindingSize uint64 // layout-declared minimum binding size (for MinBindingSizeMismatch)
+	ResourceLabel  string // label of the bound resource (for DeviceMismatch, MissingTLASVertexReturn)
 	HALError       error
 }
 
@@ -1182,6 +1190,12 @@ func (e *CreateBindGroupError) Error() string {
 		return fmt.Sprintf("bind group %q: HAL error: %v", label, e.HALError)
 	case CreateBindGroupErrorTextureViewNotSampleable:
 		return fmt.Sprintf("bind group %q: texture view cannot be sampled on this backend: %v", label, e.HALError)
+	case CreateBindGroupErrorDeviceMismatch:
+		return fmt.Sprintf("bind group %q: binding %d resource %q belongs to a different device",
+			label, e.Binding, e.ResourceLabel)
+	case CreateBindGroupErrorMissingTLASVertexReturn:
+		return fmt.Sprintf("bind group %q: binding %d layout entry has VertexReturn, but TLAS %q was not created with ASFlagAllowRayHitVertexReturn",
+			label, e.Binding, e.ResourceLabel)
 	default:
 		return fmt.Sprintf("bind group %q: unknown error", label)
 	}

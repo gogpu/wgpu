@@ -92,8 +92,9 @@ func openBackendDeviceFeatures(t *testing.T, b overrideBackend, required gputype
 	pref gputypes.PowerPreference) (*wgpu.Device, string) {
 	t.Helper()
 	var flags gputypes.InstanceFlags
+	var vvl *vvlCapture
 	if b.backend == gputypes.BackendVulkan && !b.software {
-		flags = enableVulkanValidation(t)
+		flags, vvl = startVulkanValidation(t)
 	}
 	instance, err := wgpu.CreateInstance(&wgpu.InstanceDescriptor{Backends: b.backends, Flags: flags})
 	if err != nil {
@@ -123,6 +124,12 @@ func openBackendDeviceFeatures(t *testing.T, b overrideBackend, required gputype
 		t.Skipf("RequestDevice: %v", err)
 	}
 	t.Cleanup(device.Release)
+	// A Vulkan device opened here is checked by the validation layer. Where
+	// WGPU_REQUIRE lists vvl, a layer that never loaded fails the test: no
+	// messages would otherwise read as a clean run.
+	if b.backend == gputypes.BackendVulkan && !b.software {
+		requireLayerActive(t, vvl)
+	}
 	t.Logf("adapter: %s (%v)", info.Name, info.Backend)
 	return device, info.Name
 }

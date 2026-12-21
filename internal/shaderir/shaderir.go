@@ -50,14 +50,48 @@ func Lower(source string) (Module, error) {
 	return LowerOptions(source, valid.Options{Capabilities: valid.CapAll})
 }
 
-// LowerDescriptor returns the module of a WGSL shader module descriptor: the
-// IR and ModuleInfo core validated (desc.IR, desc.Info), or, when desc.IR is
-// nil because the HAL is used without core, Lower(desc.Source.WGSL).
+// LowerDescriptor returns the module of a shader module descriptor: the IR
+// and ModuleInfo core validated (desc.IR, desc.Info); Lower(desc.Source.WGSL)
+// when desc.IR is nil because the HAL is used without core; or, for a SPIR-V
+// source, which core passes on as it is, LowerSPIRV(desc.Source.SPIRV).
 func LowerDescriptor(desc *hal.ShaderModuleDescriptor) (Module, error) {
-	if desc.IR != nil {
+	switch {
+	case desc.IR != nil:
 		return Module{IR: desc.IR, Info: desc.Info}, nil
+	case desc.Source.WGSL != "":
+		return Lower(desc.Source.WGSL)
+	default:
+		return LowerSPIRV(desc.Source.SPIRV)
 	}
-	return Lower(desc.Source.WGSL)
+}
+
+const spirvMagic = 0x07230203
+
+// IsSPIRV reports whether words start with the SPIR-V magic number.
+func IsSPIRV(words []uint32) bool {
+	return len(words) > 0 && words[0] == spirvMagic
+}
+
+// LowerSPIRV parses a SPIR-V module to IR with naga's SPIR-V frontend and
+// validates it, allowing every capability, for the backends that compile
+// from IR: Rust wgpu-core parses a SPIR-V source this way for every backend
+// (create_shader_module, ShaderModuleSource::SpirV). The coordinate space is
+// kept, as Rust's adjust_coordinate_space is false: SPIR-V given to WebGPU is
+// in its coordinate space already.
+func LowerSPIRV(words []uint32) (Module, error) {
+	data := make([]byte, 4*len(words))
+	for i, w := range words {
+		binary.LittleEndian.PutUint32(data[4*i:], w)
+	}
+	module, _, err := spirv.Parse(data, spirv.ParseOptions{KeepCoordinateSpace: true})
+	if err != nil {
+		return Module{}, fmt.Errorf("SPIR-V parse error: %w", err)
+	}
+	info, err := valid.Validate(module, valid.Options{Capabilities: valid.CapAll})
+	if err != nil {
+		return Module{}, fmt.Errorf("validation failed: %w", err)
+	}
+	return Module{IR: module, Info: info}, nil
 }
 
 // lowerings counts LowerOptions calls, for Lowerings.

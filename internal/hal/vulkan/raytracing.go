@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"runtime"
 	"unsafe"
 
 	"github.com/gogpu/gputypes"
@@ -125,8 +126,9 @@ func mapAccelerationStructureCopyMode(mode gputypes.AccelerationStructureCopyMod
 // mapAccelerationStructureUsageToBarrier converts HAL AS usage to Vulkan pipeline stage
 // and access flags for a memory barrier.
 // Reference: Rust conv::map_acceleration_structure_usage_to_barrier (conv.rs:1061-1103).
-// Simplified: we do not distinguish ray query vs RT pipeline features — we always emit
-// the shader stage flags if SHADER_INPUT is set.
+// Ray tracing pipelines aren't supported, so SHADER_INPUT maps to the ray query
+// shader stages only (RAY_TRACING_SHADER_BIT_KHR is invalid without
+// VK_KHR_ray_tracing_pipeline).
 func mapAccelerationStructureUsageToBarrier(usage hal.AccelerationStructureUses) (vk.PipelineStageFlags, vk.AccessFlags) {
 	var stages vk.PipelineStageFlags
 	var access vk.AccessFlags
@@ -144,12 +146,10 @@ func mapAccelerationStructureUsageToBarrier(usage hal.AccelerationStructureUses)
 		access |= vk.AccessFlags(vk.AccessAccelerationStructureWriteBitKhr)
 	}
 	if usage&hal.AccelerationStructureUsesShaderInput != 0 {
-		// Emit both compute/vertex/fragment stages and RT shader stage
-		// so the barrier is correct regardless of which shader types read the AS.
+		// Ray queries can run in any graphics or compute shader stage.
 		stages |= vk.PipelineStageFlags(vk.PipelineStageComputeShaderBit |
 			vk.PipelineStageVertexShaderBit |
 			vk.PipelineStageFragmentShaderBit)
-		stages |= vk.PipelineStageFlags(vk.PipelineStageRayTracingShaderBitKhr)
 		access |= vk.AccessFlags(vk.AccessAccelerationStructureReadBitKhr)
 	}
 	if usage&hal.AccelerationStructureUsesCopySrc != 0 {
@@ -197,6 +197,11 @@ func (d *Device) getBufferDeviceAddress(buffer hal.Buffer) uint64 {
 // Allocates a VkBuffer as backing store, then creates the VkAccelerationStructureKHR on top.
 // Reference: Rust wgpu-hal device.rs:2794-2907.
 func (d *Device) CreateAccelerationStructure(desc *hal.AccelerationStructureDescriptor) (hal.AccelerationStructure, error) {
+	if !d.rayQuery {
+		// Defense in depth: every public path is already gated by the core feature check, and this
+		// keeps a device created without FeatureRayQuery from ever reaching an AS driver proc.
+		return nil, fmt.Errorf("vulkan: acceleration structures require FeatureRayQuery enabled at device creation")
+	}
 	if desc == nil {
 		return nil, fmt.Errorf("vulkan: acceleration structure descriptor is nil")
 	}
@@ -292,6 +297,9 @@ func (d *Device) CreateAccelerationStructure(desc *hal.AccelerationStructureDesc
 // DestroyAccelerationStructure destroys an acceleration structure and its backing resources.
 // Reference: Rust wgpu-hal device.rs:2909-2938.
 func (d *Device) DestroyAccelerationStructure(as hal.AccelerationStructure) {
+	if !d.rayQuery {
+		return // nothing can have been created on a device without the feature
+	}
 	vkAS, ok := as.(*AccelerationStructure)
 	if !ok || vkAS == nil {
 		return
@@ -315,6 +323,11 @@ func (d *Device) DestroyAccelerationStructure(as hal.AccelerationStructure) {
 // GetAccelerationStructureBuildSizes returns the sizes needed for building an AS.
 // Reference: Rust wgpu-hal device.rs:2623-2771.
 func (d *Device) GetAccelerationStructureBuildSizes(desc *hal.GetAccelerationStructureBuildSizesDescriptor) hal.AccelerationStructureBuildSizes {
+	if !d.rayQuery {
+		// The zero sizes are unreachable as an input to a build on a gated device: Create refuses
+		// without the feature, so nothing gets sized for a device that cannot build it.
+		return hal.AccelerationStructureBuildSizes{}
+	}
 	if desc == nil || desc.Entries == nil {
 		return hal.AccelerationStructureBuildSizes{}
 	}
@@ -344,6 +357,8 @@ func (d *Device) GetAccelerationStructureBuildSizes(desc *hal.GetAccelerationStr
 			&sizeInfo,
 		)
 	}
+	runtime.KeepAlive(geometries)
+	runtime.KeepAlive(primitiveCounts)
 
 	return hal.AccelerationStructureBuildSizes{
 		AccelerationStructureSize: uint64(sizeInfo.AccelerationStructureSize),
@@ -396,9 +411,14 @@ func (d *Device) buildGeometryInfosForSizeQuery(
 
 			// If USE_TRANSFORM flag is set AND a transform buffer is provided,
 			// set a non-zero address so the spec knows transforms are used for sizing.
+			// The size query ignores addresses except to check transformData
+			// for NULL, so core passes no buffer and any non-zero value works.
 			if desc.Flags.Contains(gputypes.ASFlagUseTransform) && tri.Transform != nil {
-				triangleData.TransformData = vk.DeviceOrHostAddressConstKHR(
-					d.getBufferDeviceAddress(tri.Transform.Buffer))
+				transformAddress := uint64(1)
+				if tri.Transform.Buffer != nil {
+					transformAddress = d.getBufferDeviceAddress(tri.Transform.Buffer)
+				}
+				triangleData.TransformData = vk.DeviceOrHostAddressConstKHR(transformAddress)
 			}
 
 			primCount := tri.VertexCount / 3
@@ -457,6 +477,11 @@ func (d *Device) buildGeometryInfosForSizeQuery(
 // GetAccelerationStructureDeviceAddress returns the GPU device address of an AS.
 // Reference: Rust wgpu-hal device.rs:2773-2792.
 func (d *Device) GetAccelerationStructureDeviceAddress(as hal.AccelerationStructure) uint64 {
+	if !d.rayQuery {
+		// The zero cannot reach a build: the public RT layer (#452) gates every build path on
+		// FeatureRayQuery — the same condition this device was opened without.
+		return 0
+	}
 	vkAS, ok := as.(*AccelerationStructure)
 	if !ok || vkAS == nil {
 		return 0
@@ -521,6 +546,9 @@ func (d *Device) TlasInstanceToBytes(instance hal.TlasInstance) []byte {
 // Batched to match vkCmdBuildAccelerationStructuresKHR.
 // Reference: Rust wgpu-hal command.rs:545-764.
 func (e *CommandEncoder) BuildAccelerationStructures(descriptors []hal.BuildAccelerationStructureDescriptor) {
+	if e.device == nil || !e.device.rayQuery {
+		return // defense in depth: no cmd*BuildAccelerationStructuresKHR on a non-RT device
+	}
 	if e.active == 0 || len(descriptors) == 0 {
 		return
 	}
@@ -538,15 +566,17 @@ func (e *CommandEncoder) BuildAccelerationStructures(descriptors []hal.BuildAcce
 			continue
 		}
 
-		geometries, ranges := e.buildGeometryInfosForBuild(&desc)
-
-		geometriesStorage = append(geometriesStorage, geometries)
-		rangesStorage = append(rangesStorage, ranges)
-
+		// Skip before appending to the storage slices, so that index i in
+		// geometriesStorage/rangesStorage always matches geometryInfos[i].
 		dstAS, _ := desc.DestinationAccelerationStructure.(*AccelerationStructure)
 		if dstAS == nil {
 			continue
 		}
+
+		geometries, ranges := e.buildGeometryInfosForBuild(&desc)
+
+		geometriesStorage = append(geometriesStorage, geometries)
+		rangesStorage = append(rangesStorage, ranges)
 
 		scratchAddr := e.device.getBufferDeviceAddress(desc.ScratchBuffer)
 
@@ -605,6 +635,12 @@ func (e *CommandEncoder) BuildAccelerationStructures(descriptors []hal.BuildAcce
 		&geometryInfos[0],
 		&rangePtrs[0],
 	)
+
+	// The driver reads these through raw pointers during the call.
+	runtime.KeepAlive(geometryInfos)
+	runtime.KeepAlive(geometriesStorage)
+	runtime.KeepAlive(rangesStorage)
+	runtime.KeepAlive(rangePtrs)
 }
 
 // buildGeometryInfosForBuild converts a single BuildAccelerationStructureDescriptor's
@@ -768,6 +804,9 @@ func (e *CommandEncoder) PlaceAccelerationStructureBarrier(barrier hal.Accelerat
 // CopyAccelerationStructure copies or compacts an acceleration structure.
 // Reference: Rust wgpu-hal uses vkCmdCopyAccelerationStructureKHR.
 func (e *CommandEncoder) CopyAccelerationStructure(src, dst hal.AccelerationStructure, copyMode gputypes.AccelerationStructureCopyMode) {
+	if e.device == nil || !e.device.rayQuery {
+		return // defense in depth: no cmd*CopyAccelerationStructureKHR on a non-RT device
+	}
 	if e.active == 0 {
 		return
 	}
@@ -796,6 +835,9 @@ func (e *CommandEncoder) CopyAccelerationStructure(src, dst hal.AccelerationStru
 // property, then copies the result to the destination buffer.
 // Reference: Rust wgpu-hal command.rs:473-512.
 func (e *CommandEncoder) ReadAccelerationStructureCompactSize(as hal.AccelerationStructure, buffer hal.Buffer, offset uint64) {
+	if e.device == nil || !e.device.rayQuery {
+		return // defense in depth: no cmd*WriteAccelerationStructuresPropertiesKHR on a non-RT device
+	}
 	if e.active == 0 {
 		return
 	}

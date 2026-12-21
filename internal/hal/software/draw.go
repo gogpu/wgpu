@@ -5,7 +5,6 @@ package software
 import (
 	"encoding/binary"
 	"errors"
-	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -433,19 +432,21 @@ func (r *RenderPassEncoder) executeVertexDraw(target *Texture, w, h int, vertexC
 		}
 	}
 
-	switch {
-	case hasAttrs:
-		// Try per-pixel fragment shader first; fall back to direct attribute interpolation.
-		if fragFunc, mayDiscard := r.buildFragmentShaderFunc(); fragFunc != nil {
-			pipe.DrawTrianglesWithFragmentShader(triangles, fragFunc, mayDiscard)
-		} else {
-			pipe.DrawTrianglesInterpolated(triangles)
+	// As in executeSPIRVDraw: a fragment shader that reads any per-fragment
+	// input runs per pixel, one that reads none once for the draw, whether or
+	// not the vertex shader writes @location outputs. Only a pipeline without
+	// a fragment shader takes its color from the vertices or a uniform.
+	switch fragFunc, mayDiscard := r.buildFragmentShaderFunc(); {
+	case fragFunc != nil:
+		pipe.DrawTrianglesWithFragmentShader(triangles, fragFunc, mayDiscard)
+	case r.pipeline.fragment != nil:
+		if color, discard := r.executeSPIRVFragment(); !discard {
+			pipe.DrawTriangles(triangles, color)
 		}
-	case r.hasVertexColors(layouts):
+	case hasAttrs, r.hasVertexColors(layouts):
 		pipe.DrawTrianglesInterpolated(triangles)
 	default:
-		color := r.resolveFragmentColor()
-		pipe.DrawTriangles(triangles, color)
+		pipe.DrawTriangles(triangles, r.resolveFragmentColor())
 	}
 }
 
@@ -674,6 +675,17 @@ func (r *RenderPassEncoder) fetchTrianglesSPIRV(
 				if vals == nil {
 					continue
 				}
+				// A shader input wider than its format takes the
+				// components the format lacks from (0, 0, 0, 1), as
+				// WebGPU's vertex processing fills them.
+				if len(vals) < 4 {
+					fill := [4]float32{0, 0, 0, 1}
+					if _, ok := intVertexFormats[ab.attr.Format]; ok {
+						fill[3] = math.Float32frombits(1)
+					}
+					copy(fill[:], vals)
+					vals = fill[:]
+				}
 
 				// Convert by the input variable's type: an integer
 				// attribute's lanes are its words' bits.
@@ -684,7 +696,7 @@ func (r *RenderPassEncoder) fetchTrianglesSPIRV(
 			ctx.Inputs = inputs
 			outputs, err := parsed.ExecuteWithContext(vsEntry, ctx)
 			if err != nil {
-				slog.Debug("software: SPIR-V vertex shader failed",
+				hal.Logger().Debug("software: SPIR-V vertex shader failed",
 					"vertex", vertexID, "instance", instanceID, "error", err)
 				return nil
 			}

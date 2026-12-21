@@ -29,7 +29,7 @@ type recordingBindPass struct {
 }
 
 func (r *recordingBindPass) SetBindGroup(index uint32, group hal.BindGroup, offsets []uint32) {
-	r.calls = append(r.calls, bindCall{index: index, group: group, offsets: offsets})
+	r.calls = append(r.calls, bindCall{index: index, group: group, offsets: slices.Clone(offsets)}) // backends that keep offsets must copy them
 }
 
 // take returns the indices bound since the last take.

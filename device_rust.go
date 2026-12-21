@@ -138,6 +138,9 @@ func (d *Device) CreateBindGroupLayout(desc *BindGroupLayoutDescriptor) (*BindGr
 	}
 	rEntries := make([]rwgpu.BindGroupLayoutEntry, len(desc.Entries))
 	for i, e := range desc.Entries {
+		if e.AccelerationStructure != nil {
+			return nil, errAccelerationStructureBindings()
+		}
 		rEntries[i] = convertBindGroupLayoutEntry(e)
 	}
 	impl, err := d.impl.CreateBindGroupLayout(&rwgpu.BindGroupLayoutDescriptor{
@@ -175,6 +178,9 @@ func (d *Device) CreatePipelineLayout(desc *PipelineLayoutDescriptor) (*Pipeline
 func (d *Device) CreateBindGroup(desc *BindGroupDescriptor) (*BindGroup, error) {
 	if desc == nil {
 		return nil, fmt.Errorf("wgpu: bind group descriptor is nil")
+	}
+	if err := rejectAccelerationStructureEntries(desc.Entries); err != nil {
+		return nil, err
 	}
 	var rLayout *rwgpu.BindGroupLayout
 	if desc.Layout != nil {

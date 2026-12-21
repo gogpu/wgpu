@@ -215,6 +215,10 @@ var (
 	// void(handle, handle, u64, u32, u32) - vkCmdDrawIndirect
 	SigVoidHandleHandleU64U32U32 types.CallInterface
 
+	// void(handle, handle, u64, handle, u64, u32, u32) - vkCmdDrawIndirectCount,
+	// vkCmdDrawIndexedIndirectCount
+	SigVoidCmdDrawIndirectCount types.CallInterface
+
 	// VkResult(handle, handle, u32, ptr) - vkFreeDescriptorSets, vkFreeCommandBuffers
 	SigResultHandleHandleU32Ptr types.CallInterface
 
@@ -242,7 +246,8 @@ var (
 	// Returns uint64 (device address), not VkResult.
 	SigU64HandlePtr types.CallInterface
 
-	// void(handle, handle, ptr, ptr, ptr) - vkGetAccelerationStructureBuildSizesKHR
+	// void(handle, u32, ptr, ptr, ptr) - vkGetAccelerationStructureBuildSizesKHR
+	// (the second argument is a VkAccelerationStructureBuildTypeKHR enum).
 	SigVoidHandleHandlePtrPtrPtr types.CallInterface
 
 	// void(handle, handle, ptr, ptr) - vkGetImageSubresourceLayout
@@ -718,6 +723,12 @@ func InitSignatures() error {
 		return err
 	}
 
+	err = ffi.PrepareCallInterface(&SigVoidCmdDrawIndirectCount, types.DefaultCall, voidRet,
+		[]*types.TypeDescriptor{u64, u64, u64, u64, u64, u32, u32})
+	if err != nil {
+		return err
+	}
+
 	// VkResult(handle, handle, u32, ptr) - vkFreeDescriptorSets
 	err = ffi.PrepareCallInterface(&SigResultHandleHandleU32Ptr, types.DefaultCall, resultRet,
 		[]*types.TypeDescriptor{u64, u64, u32, ptr})
@@ -776,9 +787,9 @@ func InitSignatures() error {
 		return err
 	}
 
-	// void(handle, handle, ptr, ptr, ptr) - vkGetAccelerationStructureBuildSizesKHR
+	// void(handle, u32, ptr, ptr, ptr) - vkGetAccelerationStructureBuildSizesKHR
 	err = ffi.PrepareCallInterface(&SigVoidHandleHandlePtrPtrPtr, types.DefaultCall, voidRet,
-		[]*types.TypeDescriptor{u64, u64, ptr, ptr, ptr})
+		[]*types.TypeDescriptor{u64, u32, ptr, ptr, ptr})
 	if err != nil {
 		return err
 	}

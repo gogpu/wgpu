@@ -24,9 +24,12 @@ import (
 // the pipeline layout and override values from the pipeline.
 func newShaderModule(desc *hal.ShaderModuleDescriptor, glCtx *gl.Context) (*ShaderModule, error) {
 	sm := &ShaderModule{source: desc.Source, glCtx: glCtx}
-	if desc.Source.WGSL != "" {
+	if desc.Source.WGSL != "" || len(desc.Source.SPIRV) > 0 {
 		irModule, err := shaderir.LowerDescriptor(desc)
 		if err != nil {
+			if desc.Source.WGSL == "" {
+				return nil, fmt.Errorf("gles: %w", err)
+			}
 			return nil, fmt.Errorf("gles: WGSL: %w", err)
 		}
 		sm.irModule = &irModule
@@ -55,7 +58,7 @@ func newShaderModule(desc *hal.ShaderModuleDescriptor, glCtx *gl.Context) (*Shad
 // process_overrides in create_shader).
 func compileWGSLToGLSL(version glsl.Version, drawParameters bool, sm *ShaderModule, stage ir.ShaderStage, entryPoint string, constants map[string]float64, bindingMap map[ir.ResourceBinding]uint8) (string, glsl.TranslationInfo, error) {
 	if sm.irModule == nil {
-		return "", glsl.TranslationInfo{}, fmt.Errorf("gles: shader source has no WGSL code")
+		return "", glsl.TranslationInfo{}, fmt.Errorf("gles: shader source has no WGSL or SPIR-V code")
 	}
 
 	module := *sm.irModule

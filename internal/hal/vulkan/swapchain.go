@@ -20,6 +20,7 @@ import (
 
 // Swapchain manages Vulkan swapchain for a surface.
 type Swapchain struct {
+	presentInfo vk.PresentInfoKHR
 	handle      vk.SwapchainKHR
 	surface     *Surface
 	device      *Device
@@ -1252,7 +1253,7 @@ func (sc *Swapchain) present(queue *Queue, damageRects []image.Rectangle) error 
 	}
 
 	// ADR-058: Present waits on ALL semaphores accumulated by Submit() calls.
-	presentInfo := vk.PresentInfoKHR{
+	sc.presentInfo = vk.PresentInfoKHR{
 		SType:              vk.StructureTypePresentInfoKhr,
 		WaitSemaphoreCount: uint32(len(waitSems)),
 		PWaitSemaphores:    &waitSems[0],
@@ -1263,12 +1264,8 @@ func (sc *Swapchain) present(queue *Queue, damageRects []image.Rectangle) error 
 
 	// VK_KHR_incremental_present: chain damage rects as a compositor hint.
 	// Stack-allocate up to 8 rects to avoid heap allocation in the common case.
-	var (
-		stackRects     [8]vk.RectLayerKHR
-		presentRegion  vk.PresentRegionKHR
-		presentRegions vk.PresentRegionsKHR
-	)
 	if len(damageRects) > 0 && sc.device.supportsIncrementalPresent {
+		var stackRects [8]vk.RectLayerKHR
 		vkRects := stackRects[:0]
 		for _, r := range damageRects {
 			vkRects = append(vkRects, vk.RectLayerKHR{
@@ -1277,19 +1274,20 @@ func (sc *Swapchain) present(queue *Queue, damageRects []image.Rectangle) error 
 				Layer:  0,
 			})
 		}
-		presentRegion = vk.PresentRegionKHR{
+		presentRegion := vk.PresentRegionKHR{
 			RectangleCount: uint32(len(vkRects)),
 			PRectangles:    &vkRects[0],
 		}
-		presentRegions = vk.PresentRegionsKHR{
+		presentRegions := vk.PresentRegionsKHR{
 			SType:          vk.StructureTypePresentRegionsKhr,
 			SwapchainCount: 1,
 			PRegions:       &presentRegion,
 		}
-		presentInfo.PNext = (*uintptr)(unsafe.Pointer(&presentRegions))
+		sc.presentInfo.PNext = (*uintptr)(unsafe.Pointer(&presentRegions))
 	}
 
-	result := vkQueuePresentKHR(queue, &presentInfo)
+	result := vkQueuePresentKHR(queue, &sc.presentInfo)
+	sc.presentInfo = vk.PresentInfoKHR{}
 	sc.imageAcquired = false
 	// ADR-058: Reset the pool after present so semaphores are recycled next frame.
 	// This must happen regardless of present result — even on failure, the

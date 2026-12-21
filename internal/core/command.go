@@ -124,6 +124,18 @@ type CommandBufferMutable struct {
 	// activePass is the current pass encoder (if any).
 	// This is either *CoreRenderPassEncoder or *CoreComputePassEncoder.
 	activePass any
+
+	// asActions are the acceleration structure builds and TLAS uses recorded
+	// by this command buffer, in order, for submit-time validation.
+	//
+	// Reference: wgpu-core command/mod.rs CommandBufferMutable.as_actions
+	asActions []asAction
+
+	// tempBuffers are internal HAL buffers (AS build scratch and instance
+	// staging) that must outlive the GPU execution of this command buffer.
+	//
+	// Reference: wgpu-core command/mod.rs CommandBufferMutable.temp_resources
+	tempBuffers []hal.Buffer
 }
 
 // BufferUses tracks how a buffer is used within a command buffer.
@@ -806,6 +818,10 @@ func (e *CoreCommandEncoder) Finish() (*CoreCommandBuffer, error) {
 			cb.raw = e.cbList[0]
 		}
 		e.cbList = nil
+		// The command buffer owns the trackers now. Dropping the encoder's
+		// reference keeps a retained finished encoder from pinning them; a
+		// finished encoder cannot record again (every path checks its status).
+		e.mutable = nil
 		return cb, nil
 	}
 
@@ -824,12 +840,16 @@ func (e *CoreCommandEncoder) Finish() (*CoreCommandBuffer, error) {
 
 	untrackResource(uintptr(unsafe.Pointer(e))) //nolint:gosec // debug tracking uses pointer as unique ID
 
-	return &CoreCommandBuffer{
+	cb := &CoreCommandBuffer{
 		raw:     halCmdBuffer,
+		single:  [1]hal.CommandBuffer{halCmdBuffer},
 		device:  e.device,
 		mutable: e.mutable,
 		label:   e.label,
-	}, nil
+	}
+	// The command buffer owns the trackers now; see the multi-CB path above.
+	e.mutable = nil
+	return cb, nil
 }
 
 // =============================================================================
@@ -1941,6 +1961,11 @@ type CoreCommandBuffer struct {
 	// Reference: Rust wgpu-core InnerCommandEncoder.list (command/mod.rs:551)
 	halBuffers []hal.CommandBuffer
 
+	// single backs the list HalBufferList returns for single-CB recording, so
+	// the common case returns a slice of it instead of allocating one per
+	// call. Finish sets it together with raw; it is never written again.
+	single [1]hal.CommandBuffer
+
 	// device is the parent device.
 	device *Device
 
@@ -1965,6 +1990,9 @@ func (cb *CoreCommandBuffer) Raw() hal.CommandBuffer {
 // This is used by Queue.Submit() to flatten multiple CBs from a single
 // encoder into the combined submission list.
 //
+// The returned slice is shared with the command buffer, as the multi-CB list
+// always was: callers must not modify it.
+//
 // Reference: Rust wgpu-core BakedCommands.encoder.list
 func (cb *CoreCommandBuffer) HalBufferList() []hal.CommandBuffer {
 	if len(cb.halBuffers) > 0 {
@@ -1972,6 +2000,9 @@ func (cb *CoreCommandBuffer) HalBufferList() []hal.CommandBuffer {
 	}
 	if cb.raw == nil {
 		return nil
+	}
+	if cb.single[0] != nil {
+		return cb.single[:]
 	}
 	return []hal.CommandBuffer{cb.raw}
 }
@@ -2009,6 +2040,19 @@ func (cb *CoreCommandBuffer) BufferScope() *track.EncoderBufferTracker {
 		return nil
 	}
 	return cb.mutable.bufferTracker
+}
+
+// ReleaseTrackers drops the command buffer's reference to the encoding-time
+// usage trackers. The queue calls it after merging them into the device
+// trackers: a submitted command buffer cannot be resubmitted, so nothing reads
+// them again, and a retained submitted handle must not pin the encoder's two
+// trackers (P1-CORE-046). After this, TextureScope and BufferScope answer nil.
+//
+// Reference: wgpu-core consumes a baked command buffer's trackers on submit
+// (device/queue.rs merges them into the device tracker; the command buffer is
+// spent), it never keeps them reachable through the submitted object.
+func (cb *CoreCommandBuffer) ReleaseTrackers() {
+	cb.mutable = nil
 }
 
 // =============================================================================

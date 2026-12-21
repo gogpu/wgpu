@@ -58,8 +58,23 @@ func (d *Device) CreateBuffer(desc *hal.BufferDescriptor) (hal.Buffer, error) {
 	return buf, nil
 }
 
-// DestroyBuffer is a no-op (Go GC handles cleanup).
-func (d *Device) DestroyBuffer(_ hal.Buffer) {}
+// DestroyBuffer releases a buffer from the device registry.
+//
+// The HAL buffer holds no driver object — its storage is a Go []byte — so
+// "destroy" here means dropping the handle-to-buffer entry the registry keeps
+// for bind-group resolution. Leaving the entry behind keeps the buffer and its
+// data reachable for the device's whole lifetime: one entry per released buffer
+// accumulates as a per-frame heap leak (#460, P1-CORE-046). A destroyed handle
+// must not resolve (lookupBuffer answers nil), as on every other backend.
+func (d *Device) DestroyBuffer(buffer hal.Buffer) {
+	b, ok := buffer.(*Buffer)
+	if !ok || b == nil {
+		return
+	}
+	d.mu.Lock()
+	delete(d.buffers, uintptr(b.id))
+	d.mu.Unlock()
+}
 
 // MapBuffer returns a pointer into the buffer's backing Go slice.
 // Software buffers are always host-visible and coherent.
@@ -185,8 +200,20 @@ func newTextureView(tex *Texture, desc *hal.TextureViewDescriptor) *TextureView 
 	}
 }
 
-// DestroyTextureView is a no-op.
-func (d *Device) DestroyTextureView(_ hal.TextureView) {}
+// DestroyTextureView releases a texture view from the device registry.
+//
+// A registered view keeps its parent texture (and the texture's whole pixel
+// buffer) reachable, so an entry left behind is a per-frame leak wherever
+// transient views are created (#460). A destroyed view must not resolve.
+func (d *Device) DestroyTextureView(view hal.TextureView) {
+	v, ok := view.(*TextureView)
+	if !ok || v == nil {
+		return
+	}
+	d.mu.Lock()
+	delete(d.textureViews, uintptr(v.id))
+	d.mu.Unlock()
+}
 
 // CreateSampler creates a software sampler with actual parameters.
 // The sampler is stored in the device registry so CreateBindGroup can resolve
@@ -200,8 +227,17 @@ func (d *Device) CreateSampler(desc *hal.SamplerDescriptor) (hal.Sampler, error)
 	return s, nil
 }
 
-// DestroySampler is a no-op.
-func (d *Device) DestroySampler(_ hal.Sampler) {}
+// DestroySampler releases a sampler from the device registry. A destroyed
+// sampler must not resolve through lookupSampler (#460).
+func (d *Device) DestroySampler(sampler hal.Sampler) {
+	s, ok := sampler.(*SamplerResource)
+	if !ok || s == nil {
+		return
+	}
+	d.mu.Lock()
+	delete(d.samplers, uintptr(s.id))
+	d.mu.Unlock()
+}
 
 // BindGroupLayout stores layout entries for the software backend.
 // Entries are needed at draw time to determine which buffer bindings
@@ -578,8 +614,20 @@ func (d *Device) TlasInstanceToBytes(instance hal.TlasInstance) []byte {
 // WaitIdle is a no-op for the software device.
 func (d *Device) WaitIdle() error { return nil }
 
-// Destroy is a no-op for the software device.
-func (d *Device) Destroy() {}
+// Destroy releases the device's resource registry. The software backend owns
+// no driver objects, but the handle maps hold every buffer, texture view and
+// sampler it ever created; clearing them at teardown frees anything a caller
+// abandoned without destroying. A later Create re-initializes the maps.
+func (d *Device) Destroy() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.textureViews = nil
+	d.buffers = nil
+	d.samplers = nil
+	d.mu.Unlock()
+}
 
 // initRegistry initializes the resource maps if needed.
 func (d *Device) initRegistry() {

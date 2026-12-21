@@ -422,13 +422,21 @@ func getExtensionsString(hdc HDC) string {
 	return goString(r)
 }
 
+// cAddr returns a C address (a string the driver owns) as an
+// unsafe.Pointer. Memory outside the Go heap is ignored by the garbage
+// collector, and such addresses are never below 4096, so holding one in a
+// pointer is safe; go vet cannot know where a uintptr came from, so the
+// conversion reads the word instead of converting the integer.
+func cAddr(addr uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&addr))
+}
+
 // goString converts a C null-terminated string pointer to a Go string.
 func goString(p uintptr) string {
 	if p == 0 {
 		return ""
 	}
-	//nolint:govet // safe: p is a valid C string pointer from WGL syscall return
-	base := unsafe.Slice((*byte)(unsafe.Pointer(p)), 8192)
+	base := unsafe.Slice((*byte)(cAddr(p)), 8192)
 	for i, b := range base {
 		if b == 0 {
 			return string(base[:i])

@@ -67,32 +67,7 @@ func TestVertexBufferBeforePipeline(t *testing.T) {
 // adapter lacks a required downlevel flag, is skipped.
 func forEachBackendAdapter(t *testing.T, required gputypes.DownlevelFlags, fn func(t *testing.T, b overrideBackend, device *wgpu.Device)) {
 	t.Helper()
-	for _, b := range overrideBackends {
-		t.Run(string(b.name), func(t *testing.T) {
-			if b.dxil {
-				t.Setenv("GOGPU_DX12_DXIL", "1")
-			} else {
-				t.Setenv("GOGPU_DX12_DXIL", "0")
-			}
-			seen := map[string]bool{}
-			for _, p := range []struct {
-				name string
-				pref gputypes.PowerPreference
-			}{
-				{"low-power", gputypes.PowerPreferenceLowPower},
-				{"high-performance", gputypes.PowerPreferenceHighPerformance},
-			} {
-				t.Run(p.name, func(t *testing.T) {
-					device, adapter := openBackendDevice(t, b, required, p.pref)
-					if seen[adapter] {
-						t.Skipf("%s already checked", adapter)
-					}
-					seen[adapter] = true
-					fn(t, b, device)
-				})
-			}
-		})
-	}
+	forEachBackendAdapterFeatures(t, required, 0, fn)
 }
 
 // newVertexBuffer creates a vertex buffer holding the float32 values data.

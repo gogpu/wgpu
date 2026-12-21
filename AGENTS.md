@@ -68,10 +68,12 @@ wgpu (public API — Device, Queue, Buffer, Texture, Pipeline...)
 ### Ray Tracing (experimental, HAL only)
 
 Not usable through the public API yet: the root package has no `Blas`, `Tlas` or acceleration structure binding.
-The HAL has acceleration structure code for Vulkan, DX12, Metal and software, but no GPU adapter advertises
-`FeatureRayQuery` and none of it has run on a GPU. The software backend does not advertise it either: its SPIR-V
-interpreter does not execute ray queries. Do not suggest ray queries to users yet. The plan (public API following
-Rust wgpu's `EXPERIMENTAL_RAY_QUERY`, Vulkan first) is in #369 and `docs/RAY-TRACING.md`.
+The HAL has acceleration structure code for Vulkan, DX12, Metal and software. On Vulkan it has run on real hardware:
+a HAL-level ray-query smoke test passed on an Intel Arc GPU under the Khronos validation layer — the first adapter
+in our loop that advertises `FeatureRayQuery`. The DX12 and Metal paths have not been exercised on hardware yet, and
+the software backend does not advertise the feature: its SPIR-V interpreter does not execute ray queries. Do not
+suggest ray queries to users yet. The plan (public API following Rust wgpu's `EXPERIMENTAL_RAY_QUERY`, Vulkan first)
+is in #369 and `docs/RAY-TRACING.md`.
 
 Example: `cmd/raytracing-headless/` builds a BLAS through the software HAL and traces rays in Go on the CPU. It
 drives the HAL directly, so it is a `cmd/` tool rather than an `examples/` program (examples construct through the
@@ -79,7 +81,7 @@ public path only).
 
 ## Current Version
 
-v0.35.0 | Go 1.25+ | Dependencies: naga v0.22.4, gpucontext v0.32.0, gputypes v0.9.1, goffi v0.6.8, webgpu v0.5.5
+v0.35.15 | Dependencies: naga v0.22.11, gpucontext v0.32.3, gputypes v0.9.3, goffi v0.6.10, webgpu v0.6.3
 
 ## Build & Test
 

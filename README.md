@@ -12,9 +12,10 @@
   <a href="https://goreportcard.com/report/github.com/gogpu/wgpu"><img src="https://goreportcard.com/badge/github.com/gogpu/wgpu" alt="Go Report Card"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License"></a>
   <a href="https://github.com/gogpu/wgpu/releases"><img src="https://img.shields.io/github/v/release/gogpu/wgpu" alt="Latest Release"></a>
-  <a href="https://github.com/gogpu/wgpu"><img src="https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go" alt="Go Version"></a>
   <a href="https://github.com/gogpu/wgpu"><img src="https://img.shields.io/badge/CGO-none-success" alt="Zero CGO"></a>
 </p>
+
+**Requirements:** Go 1.27 or newer
 
 <p align="center">
   <sub>Part of the <a href="https://github.com/gogpu">GoGPU</a> ecosystem</sub>
@@ -33,7 +34,7 @@
 | **Backends** | Vulkan, Metal, DirectX 12, OpenGL ES, Software, **Browser WebGPU**, **Rust FFI** |
 | **Platforms** | Windows, Linux, macOS, **Browser (WASM)**, **Android/arm64 (preview)**; iOS untested |
 | **API** | Follows the W3C WebGPU specification |
-| **Shaders** | WGSL via gogpu/naga compiler (SPIR-V, HLSL, MSL, GLSL, DXIL) |
+| **Shaders** | WGSL via gogpu/naga compiler (SPIR-V, HLSL, MSL, GLSL, DXIL); SPIR-V shader modules on Vulkan, Metal, DirectX 12, OpenGL ES and Software |
 | **Compute** | Compute shaders and GPU→CPU readback on every native backend (software: see its known gaps below) |
 | **Present** | Damage-aware presentation — compositor dirty rects |
 | **Ray Tracing** | Not usable yet: HAL code only, no public API, not run on a GPU. Public inline ray queries are planned, Vulkan first ([status](docs/RAY-TRACING.md), [#369](https://github.com/gogpu/wgpu/issues/369)) |
@@ -47,8 +48,6 @@
 ```bash
 go get github.com/gogpu/wgpu
 ```
-
-**Requirements:** Go 1.25+
 
 **Build:**
 ```bash
@@ -70,7 +69,6 @@ go build -tags rust
 ```
 
 > Requires [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) v29 binary. Set `WGPU_NATIVE_PATH` or place in system PATH. See [go-webgpu/webgpu](https://github.com/go-webgpu/webgpu) for details.
-> With go-webgpu/webgpu v0.5.5, `-tags rust` is not usable for real rendering: on Linux amd64 and Intel macOS it aborts at adapter request, and on Windows vertex buffers, depth attachments and explicit bind group layouts abort or crash (see the 0.34.6 known issues in [CHANGELOG.md](CHANGELOG.md)). These are fixed in go-webgpu/webgpu's next release.
 
 **Browser (WASM):**
 ```bash
@@ -383,11 +381,14 @@ import "github.com/gogpu/wgpu"
 - Depth test (all 8 compare functions)
 - Stencil test (all 8 operations, front and back faces)
 - Blending (13 factors without dual-source, 5 operations)
+- 4-sample multisampled colour: coverage at the standard sample positions, one shade per pixel, per-sample
+  blending under the pipeline's sample mask, and a resolve that averages in linear (sRGB decoded and re-encoded)
 - BC1-BC7 and ETC2/EAC texture sampling (`texture-compression-bc`, `texture-compression-etc2`)
 - Encoded commands run at `Queue.Submit`
 - **SPIR-V interpreter** — executes vertex/fragment/compute shaders on CPU. Designed for shader debugging, CI/CD testing, and GPU-less environments — **not for production rendering** (interpreted, much slower than JIT software renderers such as SwiftShader).
 
-**Known gaps:** no ASTC; no `depth-clip-control` or `frag_depth`.
+**Known gaps:** no ASTC; no `depth-clip-control` or `frag_depth`; multisampling is colour-only — multisampled
+depth/stencil, alpha to coverage and sampling a multisampled texture are refused with an error.
 
 **Shader memory limits:** a shader's Private variables may total 64 KiB, the Function variables of one function
 64 KiB, its Workgroup variables 1 MiB, its composite and null constants 1 MiB, and any type at most `maxBufferSize`

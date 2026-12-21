@@ -7,10 +7,10 @@ package gles
 
 import (
 	"fmt"
-	"log/slog"
 	"runtime"
 	"sync"
 
+	"github.com/gogpu/wgpu/internal/hal"
 	"github.com/gogpu/wgpu/internal/hal/gles/gl"
 	"github.com/gogpu/wgpu/internal/hal/gles/wgl"
 )
@@ -66,7 +66,7 @@ func (c *AdapterContext) ensureInit() error {
 			return
 		}
 		c.robustAccess = robust
-		slog.Debug("gles: WGL context", "robustAccess", robust)
+		hal.Logger().Debug("gles: WGL context", "robustAccess", robust)
 		if err := wgl.MakeCurrent(c.hiddenDC, hglrc); err != nil {
 			_ = wgl.DeleteContext(hglrc)
 			c.initErr = fmt.Errorf("wglMakeCurrent: %w", err)
@@ -84,7 +84,7 @@ func (c *AdapterContext) ensureInit() error {
 		c.hglrc = hglrc
 		c.gl = glCtx
 
-		slog.Info("gles: GL context created on render thread",
+		hal.Logger().Info("gles: GL context created on render thread",
 			"hiddenDC", fmt.Sprintf("0x%x", c.hiddenDC),
 			"hglrc", fmt.Sprintf("0x%x", hglrc),
 			"version", glCtx.GetString(gl.VERSION),
@@ -106,12 +106,12 @@ func (c *AdapterContext) Lock() *gl.Context {
 	runtime.LockOSThread()
 
 	if err := c.ensureInit(); err != nil {
-		slog.Error("gles: AdapterContext.Lock init failed", "err", err)
+		hal.Logger().Error("gles: AdapterContext.Lock init failed", "err", err)
 		return c.gl
 	}
 
 	if err := wgl.MakeCurrent(c.hiddenDC, c.hglrc); err != nil {
-		slog.Error("gles: AdapterContext.Lock MakeCurrent failed",
+		hal.Logger().Error("gles: AdapterContext.Lock MakeCurrent failed",
 			"err", err,
 			"hiddenDC", fmt.Sprintf("0x%x", c.hiddenDC),
 			"hglrc", fmt.Sprintf("0x%x", c.hglrc))
@@ -128,12 +128,12 @@ func (c *AdapterContext) LockForDC(hdc wgl.HDC) *gl.Context {
 	runtime.LockOSThread()
 
 	if err := c.ensureInit(); err != nil {
-		slog.Error("gles: AdapterContext.LockForDC init failed", "err", err)
+		hal.Logger().Error("gles: AdapterContext.LockForDC init failed", "err", err)
 		return c.gl
 	}
 
 	if err := wgl.MakeCurrent(hdc, c.hglrc); err != nil {
-		slog.Error("gles: AdapterContext.LockForDC MakeCurrent failed",
+		hal.Logger().Error("gles: AdapterContext.LockForDC MakeCurrent failed",
 			"err", err,
 			"hdc", fmt.Sprintf("0x%x", hdc),
 			"hglrc", fmt.Sprintf("0x%x", c.hglrc))
@@ -151,7 +151,7 @@ func (c *AdapterContext) LockForDC(hdc wgl.HDC) *gl.Context {
 func (c *AdapterContext) Unlock() {
 	if wgl.GetCurrentContext() != 0 {
 		if err := wgl.MakeCurrent(0, 0); err != nil {
-			slog.Error("gles: AdapterContext.Unlock UnmakeCurrent failed", "err", err)
+			hal.Logger().Error("gles: AdapterContext.Unlock UnmakeCurrent failed", "err", err)
 		}
 	}
 	runtime.UnlockOSThread()
@@ -199,13 +199,13 @@ func (c *AdapterContext) Destroy() {
 	defer runtime.UnlockOSThread()
 
 	if err := wgl.MakeCurrent(c.hiddenDC, c.hglrc); err != nil {
-		slog.Warn("gles: AdapterContext.Destroy MakeCurrent failed", "err", err)
+		hal.Logger().Warn("gles: AdapterContext.Destroy MakeCurrent failed", "err", err)
 	}
 	if err := wgl.MakeCurrent(0, 0); err != nil {
-		slog.Warn("gles: AdapterContext.Destroy UnmakeCurrent failed", "err", err)
+		hal.Logger().Warn("gles: AdapterContext.Destroy UnmakeCurrent failed", "err", err)
 	}
 	if err := wgl.DeleteContext(c.hglrc); err != nil {
-		slog.Error("gles: AdapterContext.Destroy wglDeleteContext failed", "err", err)
+		hal.Logger().Error("gles: AdapterContext.Destroy wglDeleteContext failed", "err", err)
 	}
 	c.hglrc = 0
 }

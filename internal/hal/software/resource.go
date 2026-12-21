@@ -5,7 +5,6 @@ package software
 import (
 	"fmt"
 	"image"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -246,7 +245,7 @@ func (s *Surface) Configure(_ hal.Device, config *hal.SurfaceConfiguration) erro
 	// On headless or non-Windows, fall back to plain Go memory.
 	s.framebuffer = s.allocateFramebuffer(config.Width, config.Height)
 
-	slog.Debug("software: Surface.Configure",
+	hal.Logger().Debug("software: Surface.Configure",
 		"width", config.Width, "height", config.Height)
 
 	return nil
@@ -289,7 +288,7 @@ func (s *Surface) AcquireTexture(_ hal.Fence) (*hal.AcquiredSurfaceTexture, erro
 	defer s.mu.RUnlock()
 
 	if len(s.framebuffer) > 0 {
-		slog.Debug("software: AcquireTexture",
+		hal.Logger().Debug("software: AcquireTexture",
 			"width", s.width, "height", s.height)
 	}
 

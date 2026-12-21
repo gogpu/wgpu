@@ -3,29 +3,9 @@
 package vulkan
 
 import (
-	"unsafe"
-
 	"github.com/gogpu/wgpu/internal/hal"
 	"github.com/gogpu/wgpu/internal/hal/vulkan/vk"
 	"github.com/gogpu/wgpu/internal/indirect"
-)
-
-type pfnCmdDrawIndirectCount func(
-	commandBuffer vk.CommandBuffer,
-	buffer vk.Buffer,
-	offset vk.DeviceSize,
-	countBuffer vk.Buffer,
-	countBufferOffset vk.DeviceSize,
-	maxDrawCount uint32,
-)
-
-type pfnCmdDrawIndexedIndirectCount func(
-	commandBuffer vk.CommandBuffer,
-	buffer vk.Buffer,
-	offset vk.DeviceSize,
-	countBuffer vk.Buffer,
-	countBufferOffset vk.DeviceSize,
-	maxDrawCount uint32,
 )
 
 type vulkanIndirectCountBuffers struct {
@@ -43,19 +23,10 @@ type vulkanIndirectCountNativeCmd func(
 )
 
 func loadDrawIndirectCountProcs(device *Device) {
-	if device == nil || !device.supportsDrawIndirectCount {
+	if device == nil || !device.supportsDrawIndirectCount || device.cmds == nil {
 		return
 	}
-	if ptr := vk.GetDeviceProcAddr(device.handle, "vkCmdDrawIndirectCount"); ptr != nil {
-		device.cmdDrawIndirectCount = *(*pfnCmdDrawIndirectCount)(ptr)
-	}
-	if ptr := vk.GetDeviceProcAddr(device.handle, "vkCmdDrawIndexedIndirectCount"); ptr != nil {
-		device.cmdDrawIndexedIndirectCount = *(*pfnCmdDrawIndexedIndirectCount)(ptr)
-	}
-}
-
-func supportsDrawIndirectCountFeature(apiVersion uint32) bool {
-	return apiVersion >= vkMakeVersion(1, 2, 0)
+	device.hasDrawIndirectCount, device.hasDrawIndexedIndirectCount = device.cmds.HasDrawIndirectCount()
 }
 
 func (e *RenderPassEncoder) vulkanIndirectCountBuffers(
@@ -76,7 +47,6 @@ func (e *RenderPassEncoder) drawIndirectCount(
 	maxDrawCount uint32,
 	recordStride uint32,
 	nativeCmd vulkanIndirectCountNativeCmd,
-	fallback func(*vk.Commands, vk.CommandBuffer, vk.Buffer, vk.DeviceSize, uint32, uint32),
 ) {
 	bufs, ok := e.vulkanIndirectCountBuffers(buffer, countBuffer, maxDrawCount)
 	if !ok {
@@ -88,11 +58,13 @@ func (e *RenderPassEncoder) drawIndirectCount(
 	if countOffset+4 > bufs.count.size {
 		return
 	}
-	if nativeCmd != nil {
-		nativeCmd(e.encoder.active, bufs.indirect.handle, vk.DeviceSize(offset), bufs.count.handle, vk.DeviceSize(countOffset), maxDrawCount)
+	// Without the entry point nothing is drawn. Drawing maxDrawCount records
+	// instead would ignore the count buffer: a quietly wrong draw. The
+	// adapter offers the feature only with the entry points loaded and core
+	// requires the feature, so this is a driver that advertises
+	// drawIndirectCount and returns no address for the command.
+	if nativeCmd == nil {
 		return
 	}
-	fallback(e.encoder.device.cmds, e.encoder.active, bufs.indirect.handle, vk.DeviceSize(offset), maxDrawCount, recordStride)
+	nativeCmd(e.encoder.active, bufs.indirect.handle, vk.DeviceSize(offset), bufs.count.handle, vk.DeviceSize(countOffset), maxDrawCount)
 }
-
-var _ unsafe.Pointer

@@ -6,7 +6,8 @@
 package dx12
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"sync"
 
 	"github.com/gogpu/gputypes"
@@ -48,15 +49,24 @@ type stateBarrierPlan struct {
 // key is a resource pointer in production and a comparable test value in the
 // pure tracker tests.
 type commandStateTracker struct {
-	resources map[any]map[uint32]*subresourceState
+	resources map[any]resourceRecord
+	count     int
+}
+
+// A buffer or single-mip UI texture needs just one state. Keep the
+// uncommon second and subsequent subresources out of the hot path.
+type resourceRecord struct {
+	first subresourceState
+	extra map[uint32]subresourceState
 }
 
 func newCommandStateTracker() commandStateTracker {
-	return commandStateTracker{resources: make(map[any]map[uint32]*subresourceState)}
+	return commandStateTracker{resources: make(map[any]resourceRecord)}
 }
 
 func (t *commandStateTracker) reset() {
-	t.resources = make(map[any]map[uint32]*subresourceState)
+	clear(t.resources)
+	t.count = 0
 }
 
 // transition records a local transition and reports whether an inline barrier
@@ -68,55 +78,60 @@ func (t *commandStateTracker) transition(resource any, subresource uint32, initi
 
 func (t *commandStateTracker) transitionWithPolicy(resource any, subresource uint32, initial, target d3d12.D3D12_RESOURCE_STATES, explicit bool) (before d3d12.D3D12_RESOURCE_STATES, barrier bool) {
 	if t.resources == nil {
-		t.resources = make(map[any]map[uint32]*subresourceState)
+		t.resources = make(map[any]resourceRecord)
 	}
-	bySubresource := t.resources[resource]
-	if bySubresource == nil {
-		bySubresource = make(map[uint32]*subresourceState)
-		t.resources[resource] = bySubresource
+	rec, seen := t.resources[resource]
+	state := rec.first
+	primary := !seen || state.subresource == subresource
+	if !primary {
+		if rec.extra == nil {
+			rec.extra = make(map[uint32]subresourceState)
+			t.resources[resource] = rec
+		}
+		state, seen = rec.extra[subresource]
 	}
-	state := bySubresource[subresource]
-	if state == nil {
-		state = &subresourceState{subresource: subresource, initial: initial, current: initial}
-		bySubresource[subresource] = state
+	if !seen {
+		state = subresourceState{subresource: subresource, initial: initial, current: initial}
+		t.count++
 	}
 	before = state.current
-	if before == target {
+	if seen && before == target {
 		return before, false
 	}
 	state.current = target
-	return before, explicit
+	if primary {
+		rec.first = state
+		t.resources[resource] = rec
+	} else {
+		// The extra map is already attached to the resource. Do not copy
+		// the whole record back into the outer map for each layer.
+		rec.extra[subresource] = state
+	}
+	return before, explicit && before != target
 }
 
 func (t *commandStateTracker) summary() []commandStateSummary {
 	if len(t.resources) == 0 {
 		return nil
 	}
-	keys := make([]any, 0, len(t.resources))
-	for key := range t.resources {
-		keys = append(keys, key)
+	result := make([]commandStateSummary, 0, len(t.resources))
+	// The command buffer owns this snapshot independently of ResetAll.
+	states := make([]subresourceState, 0, t.count)
+	for key, rec := range t.resources {
+		start := len(states)
+		states = append(states, rec.first)
+		for _, state := range rec.extra {
+			states = append(states, state)
+		}
+		row := states[start:len(states):len(states)]
+		if len(row) > 1 {
+			slices.SortFunc(row, func(a, b subresourceState) int { return cmp.Compare(a.subresource, b.subresource) })
+		}
+		result = append(result, commandStateSummary{resource: key, states: row})
 	}
-	// Pointer keys are not ordered, but deterministic ordering is useful for
-	// tests and for stable debug output. Keep the sort limited to comparable
-	// stringified keys; queue semantics never depend on this order.
-	sort.SliceStable(keys, func(i, j int) bool {
-		return stateResourceSortKey(keys[i]) < stateResourceSortKey(keys[j])
+	slices.SortStableFunc(result, func(a, b commandStateSummary) int {
+		return cmp.Compare(stateResourceSortKey(a.resource), stateResourceSortKey(b.resource))
 	})
-
-	result := make([]commandStateSummary, 0, len(keys))
-	for _, key := range keys {
-		bySubresource := t.resources[key]
-		subresources := make([]uint32, 0, len(bySubresource))
-		for subresource := range bySubresource {
-			subresources = append(subresources, subresource)
-		}
-		sort.Slice(subresources, func(i, j int) bool { return subresources[i] < subresources[j] })
-		states := make([]subresourceState, 0, len(subresources))
-		for _, subresource := range subresources {
-			states = append(states, *bySubresource[subresource])
-		}
-		result = append(result, commandStateSummary{resource: key, states: states})
-	}
 	return result
 }
 
@@ -130,10 +145,10 @@ func stateResourceSortKey(resource any) string {
 // planSubmissionState computes queue preambles and the state that would be
 // scheduled after all command buffers execute in order. Buffer target states
 // remain visible while planning command lists in the same ExecuteCommandLists
-// call, then decay to COMMON at that call boundary. The input map is never
-// mutated, so a failed ExecuteCommandLists can leave ownership intact.
-func planSubmissionState(scheduled map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES, commands []commandStateSummary) ([][]stateBarrierPlan, map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES) {
-	current := cloneScheduledState(scheduled)
+// call, then decay to COMMON at that call boundary. Snapshot each subresource
+// on first use. Only commitScheduledStates publishes changes after execution.
+func planSubmissionState(commands []commandStateSummary) ([][]stateBarrierPlan, map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES) {
+	current := make(map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES)
 	commandCount := 0
 	for _, command := range commands {
 		if command.commandIndex >= commandCount {
@@ -151,7 +166,14 @@ func planSubmissionState(scheduled map[any]map[uint32]d3d12.D3D12_RESOURCE_STATE
 		for _, state := range command.states {
 			actual, exists := resourceStates[state.subresource]
 			if !exists {
-				actual = state.initial
+				switch resource := command.resource.(type) {
+				case *Buffer:
+					actual = resource.scheduledStateSnapshot()
+				case *Texture:
+					actual = resource.scheduledStateSnapshot(state.subresource)
+				default:
+					actual = state.initial
+				}
 			}
 			if actual != state.initial {
 				preambles[command.commandIndex] = append(preambles[command.commandIndex], stateBarrierPlan{
@@ -175,18 +197,6 @@ func planSubmissionState(scheduled map[any]map[uint32]d3d12.D3D12_RESOURCE_STATE
 	}
 
 	return preambles, current
-}
-
-func cloneScheduledState(scheduled map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES) map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES {
-	clone := make(map[any]map[uint32]d3d12.D3D12_RESOURCE_STATES, len(scheduled))
-	for resource, states := range scheduled {
-		statesClone := make(map[uint32]d3d12.D3D12_RESOURCE_STATES, len(states))
-		for subresource, state := range states {
-			statesClone[subresource] = state
-		}
-		clone[resource] = statesClone
-	}
-	return clone
 }
 
 func (t *commandStateTracker) transitionBuffer(buffer *Buffer, target d3d12.D3D12_RESOURCE_STATES) (d3d12.D3D12_RESOURCE_STATES, bool) {
@@ -217,9 +227,12 @@ func (t *commandStateTracker) transitionTextureRead(texture *Texture, subresourc
 }
 
 func (t *commandStateTracker) currentState(resource any, subresource uint32, fallback d3d12.D3D12_RESOURCE_STATES) d3d12.D3D12_RESOURCE_STATES {
-	if states := t.resources[resource]; states != nil {
-		if state := states[subresource]; state != nil {
-			return state.current
+	if rec, ok := t.resources[resource]; ok {
+		if rec.first.subresource == subresource {
+			return rec.first.current
+		}
+		if s, ok := rec.extra[subresource]; ok {
+			return s.current
 		}
 	}
 	return fallback

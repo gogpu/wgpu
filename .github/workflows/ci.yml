@@ -2,7 +2,8 @@ name: CI
 
 # CI Strategy:
 # - Tests run on Linux, macOS, and Windows (cross-platform GPU library)
-# - Go 1.25+ required (matches go.mod requirement)
+# - Go version: build and tool legs read go-version-file: go.mod; the test suite runs on the
+#   stable alias plus test-minimum on the go.mod floor; GOTOOLCHAIN: local everywhere
 # - Pure Go implementation via goffi (requires CGO_ENABLED=0 on Unix)
 # - Integration tests with Mesa software renderer on Linux
 #
@@ -19,43 +20,51 @@ on:
     branches:
       - main
 
+# Superseded PR runs must not hold the scarce runner pool: a new push to the
+# same PR cancels the run it replaced. Main pushes are never cancelled — their
+# run is the evidence a merge and a release rest on.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 env:
   # goffi requires CGO_ENABLED=0 for pure Go FFI on Unix
   CGO_ENABLED: 0
+  # Never download a newer Go behind our back: the job must run the Go it asked
+  # for, or the minimum and stable tests prove nothing.
+  GOTOOLCHAIN: local
 
 jobs:
-  # Integration against canonical goffi and the exact merged WebGPU Android
-  # source. The ephemeral go.work injects the change until it is released.
+  # Integration against canonical goffi and the released WebGPU Android surface
+  # source (v0.6.0). The ephemeral go.work injects the released commit, so the
+  # preview builds the exact release tree.
   android-arm64-preview:
-    name: Android arm64 preview - Go ${{ matrix.go-version }}
+    name: Android arm64 preview
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        go-version: ['1.25.12', '1.26.5']
 
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Checkout exact merged WebGPU Android surface source
+    - name: Checkout the released WebGPU Android surface source
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: go-webgpu/webgpu
-        ref: a801aed7399042e5564ef76fc9f075da5cb70081
+        ref: 7b1930da3611ce8d855c45156ee54113747de2b4
         path: .ci/webgpu
         persist-credentials: false
 
-    - name: Verify exact WebGPU merge
+    - name: Verify exact WebGPU release
       working-directory: .ci/webgpu
-      run: test "$(git rev-parse HEAD)" = a801aed7399042e5564ef76fc9f075da5cb70081
+      run: test "$(git rev-parse HEAD)" = 7b1930da3611ce8d855c45156ee54113747de2b4
 
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: ${{ matrix.go-version }}
+        go-version-file: go.mod
         cache: true
 
     - name: Accept Android SDK licenses
@@ -67,7 +76,7 @@ jobs:
     - name: Check Android arm64 source, tests, and ELF dependencies
       env:
         WEBGPU_DIR: ${{ github.workspace }}/.ci/webgpu
-        WEBGPU_EXPECTED_HEAD: a801aed7399042e5564ef76fc9f075da5cb70081
+        WEBGPU_EXPECTED_HEAD: 7b1930da3611ce8d855c45156ee54113747de2b4
         WEBGPU_EXPECTED_PATCH: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
       run: |
         export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/29.0.14206865"
@@ -79,8 +88,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        go-version: ['1.25']
+        # macOS is not here: its build and test work run in the single
+        # test-macos job below. Two macos-latest entries per run meant two
+        # competing queue entries, and GitHub kept cancelling one of them with
+        # zero steps after ~15 minutes in the queue (sixteen such cancellations
+        # on 2026-12-10 alone, every other leg green). One macOS slot per run
+        # fixes that; its steps build ./... like this job did.
+        os: [ubuntu-latest, windows-latest]
 
     steps:
     - name: Checkout code
@@ -89,7 +103,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: ${{ matrix.go-version }}
+        go-version-file: go.mod
         cache: true
 
     - name: Download dependencies
@@ -133,7 +147,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Cross-compile ${{ matrix.name }} backend
@@ -160,8 +174,13 @@ jobs:
       # OS failing must not cancel the others' results.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        go-version: ['1.25']
+        # macOS runs in the single test-macos job below (one queue entry
+        # instead of two competing macos-latest requests; see the build job's
+        # comment and P3-INFRA-023).
+        os: [ubuntu-latest, windows-latest]
+        # The stable alias follows the newest Go release (the window);
+        # test-minimum below tests the floor from go.mod.
+        go-version: [stable]
 
     steps:
     - name: Checkout code
@@ -236,6 +255,50 @@ jobs:
         flags: unittests
         name: codecov-wgpu
 
+  # macOS: ONE runner slot per run, pinned to the image macos-latest resolves
+  # to on this account (macos-26-arm64, read from the job logs), so the arch the
+  # tests prove cannot drift under a moving label. This job covers what the
+  # retired Build - macos-latest and Test - macos-latest legs did.
+  test-macos:
+    name: Test - macos-26
+    runs-on: macos-26
+    # A required gate must fail closed. TestRunGate skips itself when `sh` is
+    # not in PATH; layoutcheck in WGPU_REQUIRE turns that skip into a failure.
+    env:
+      WGPU_REQUIRE: "layoutcheck"
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        cache: true
+
+    - name: Download dependencies
+      run: go mod download
+
+    - name: Verify dependencies
+      run: go mod verify
+
+    - name: Build all packages
+      run: go build ./...
+
+    - name: Run tests
+      shell: bash
+      run: go test -v -count=1 ./...
+
+    # Race detection uses the toolchain's -race (ThreadSanitizer, needs cgo).
+    # With CGO_ENABLED=1 goffi links the real runtime/cgo instead of its
+    # fakecgo, matching the other legs' race step.
+    - name: Run tests with the race detector
+      shell: bash
+      env:
+        CGO_ENABLED: 1
+      run: go test -race -count=1 ./...
+
   # GLES/EGL Integration Test - Linux with Mesa Surfaceless
   integration-gles:
     name: Integration - GLES/EGL (Linux + Mesa Surfaceless)
@@ -248,7 +311,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Install Mesa libraries for headless EGL
@@ -344,7 +407,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Install lavapipe and the Khronos validation layer
@@ -370,6 +433,30 @@ jobs:
         WGPU_REQUIRE: "vulkan,vvl"
       run: go test -v -count=1 ./internal/hal/allbackends/ -run 'TestReadbackCorpus'
 
+    # The vk package's FFI tests are the regression guard the vk-gen/FFI work
+    # added: no per-call allocations in the generated wrappers, and the
+    # stack-move safety property. They skip on every runner without a Vulkan
+    # ICD — which is every Test leg — so this job, the only one with lavapipe
+    # and the validation layer, is where they must run. WGPU_REQUIRE makes a
+    # missing driver or layer a failure instead of a skip (P2-INFRA-021).
+    # Scoped to the two guard tests: the rest of the package is pre-existing
+    # and one Linux-only test (TestGetMemoryFdPropertiesKHR, dma-buf) is not
+    # capability-robust on CI lavapipe — widening to ./... waits for its card.
+    - name: Run the vk FFI guard tests with Vulkan and the layer required
+      env:
+        WGPU_REQUIRE: "vulkan,vvl"
+      run: go test -v -count=1 ./internal/hal/vulkan/vk -run 'TestGeneratedWrappersDoNotAllocate|TestFFICallSurvivesStackMoveDuringCall'
+
+    # No Test leg has a Vulkan driver, so TestDrawIndirectCount skips its
+    # Vulkan path everywhere else. Here it must draw: lavapipe offers
+    # drawIndirectCount, the layer reports a call made without the feature
+    # enabled (VUID-vkCmdDrawIndirectCount-None-04445), and WGPU_REQUIRE
+    # fails the test if no Vulkan device ran the draws.
+    - name: Run the indirect-count draws with Vulkan and the layer required
+      env:
+        WGPU_REQUIRE: "vulkan,vvl"
+      run: go test -v -count=1 ./internal/hal/allbackends/ -run 'TestDrawIndirectCount'
+
   # The same corpus through the DX12 backend on WARP, which every Windows
   # runner enumerates as a DX12 adapter. WGPU_REQUIRE=dx12 fails the job when
   # no DX12 adapter (either shader-compiler variant) is usable instead of
@@ -385,7 +472,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Download dependencies
@@ -408,7 +495,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     # The golangci-lint version and its sha256 are pinned in the composite
@@ -479,7 +566,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Set up golangci-lint
@@ -508,7 +595,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Check formatting
@@ -536,7 +623,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     # go-mod-outdated is pinned in tools/go.mod (checksums in tools/go.sum,
@@ -595,7 +682,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version-file: go.mod
         cache: true
 
     - name: Download dependencies
@@ -613,6 +700,37 @@ jobs:
         export PATH="$(go env GOROOT)/lib/wasm:$PATH"
         go test -count=1 -v . ./internal/encoder/
 
+  # The floor: the exact `go` line from go.mod (the standard's test-minimum).
+  test-minimum:
+    name: Test - ubuntu-latest - Go minimum
+    runs-on: ubuntu-latest
+    env:
+      WGPU_REQUIRE: "layoutcheck"
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: true
+
+    - name: Download dependencies
+      run: go mod download
+
+    - name: Run tests
+      shell: bash
+      run: go test -count=1 ./...
+
+  # go.mod and the README's one requirements line must agree (shared action).
+  readme-parity:
+    name: README parity
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: ./.github/actions/check-go-version-statement
+
   # The one check the main-protection ruleset requires, by this exact job name:
   # renaming the job silently drops the requirement. Jobs and the matrix can
   # change without touching the ruleset; a new required job goes into `needs`.
@@ -621,7 +739,7 @@ jobs:
   gate:
     name: Test
     if: always()
-    needs: [android-arm64-preview, build, cross-compile, test, integration-gles, corpus-vulkan, corpus-dx12, wasm-test, lint, lint-targets, formatting, deps]
+    needs: [android-arm64-preview, build, cross-compile, test, test-macos, test-minimum, readme-parity, integration-gles, corpus-vulkan, corpus-dx12, wasm-test, lint, lint-targets, formatting, deps]
     runs-on: ubuntu-latest
     steps:
     - name: Every required job succeeded

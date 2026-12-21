@@ -27,7 +27,7 @@ func (q *benchQueue) WriteBuffer(hal.Buffer, uint64, []byte) error { return nil 
 func BenchmarkPendingWrites_WriteBufferNonBatching(b *testing.B) {
 	dev := &testDevice{}
 	q := &benchQueue{}
-	pw := New(dev, q, nil, nil)
+	pw := New(dev, q, nil, nil, hal.Alignments{})
 	defer pw.Destroy()
 
 	buf, _ := dev.CreateBuffer(&hal.BufferDescriptor{Size: 1024})
@@ -52,7 +52,7 @@ func BenchmarkPendingWrites_WriteBufferBatching(b *testing.B) {
 	q := &benchQueue{batching: true}
 	pool := &testEncoderPool{device: dev}
 	defer pool.destroy()
-	pw := New(dev, q, pool, nil)
+	pw := New(dev, q, pool, nil, hal.Alignments{})
 	defer pw.Destroy()
 
 	buf, _ := dev.CreateBuffer(&hal.BufferDescriptor{Size: 1024})
@@ -93,7 +93,7 @@ func BenchmarkPendingWrites_FlushEmpty(b *testing.B) {
 	q := &benchQueue{batching: true}
 	pool := &testEncoderPool{device: dev}
 	defer pool.destroy()
-	pw := New(dev, q, pool, nil)
+	pw := New(dev, q, pool, nil, hal.Alignments{})
 	defer pw.Destroy()
 
 	b.ResetTimer()
@@ -109,7 +109,7 @@ func BenchmarkPendingWrites_FlushEmpty(b *testing.B) {
 func BenchmarkPendingWrites_Maintain(b *testing.B) {
 	dev := &testDevice{}
 	q := &benchQueue{}
-	pw := New(dev, q, nil, nil)
+	pw := New(dev, q, nil, nil, hal.Alignments{})
 	defer pw.Destroy()
 
 	// Pre-populate inflight list

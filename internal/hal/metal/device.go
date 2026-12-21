@@ -290,7 +290,7 @@ func (d *Device) CreateTexture(desc *hal.TextureDescriptor) (hal.Texture, error)
 		Release(label)
 	}
 
-	return &Texture{
+	tex := &Texture{
 		raw:        raw,
 		format:     desc.Format,
 		width:      desc.Size.Width,
@@ -303,7 +303,12 @@ func (d *Device) CreateTexture(desc *hal.TextureDescriptor) (hal.Texture, error)
 		device:     d,
 		isExternal: false,
 		isShared:   isShared,
-	}, nil
+	}
+	if desc.Usage&gputypes.TextureUsageStorageBinding != 0 {
+		// Shaders may write a storage texture.
+		tex.markGPUWritten()
+	}
+	return tex, nil
 }
 
 // DestroyTexture destroys a GPU texture.
@@ -610,7 +615,7 @@ func (d *Device) DestroyPipelineLayout(layout hal.PipelineLayout) {
 
 // CreateShaderModule creates a shader module.
 //
-// This function parses WGSL and lowers it to naga IR. It does not write MSL,
+// This function lowers WGSL or SPIR-V to naga IR. It does not write MSL,
 // because the buffer slot for naga's `_buffer_sizes` argument comes from the
 // pipeline layout, which is not known yet. The pipeline writes the MSL later.
 // WGSL syntax and validation errors are still reported here.
@@ -618,8 +623,7 @@ func (d *Device) DestroyPipelineLayout(layout hal.PipelineLayout) {
 // Reference: Rust wgpu-hal metal/device.rs:138-145 (load_shader takes the
 // pipeline layout and is called from create_*_pipeline).
 func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.ShaderModule, error) {
-	if desc.Source.WGSL == "" {
-		// No WGSL source - just store the descriptor for later
+	if desc.Source.WGSL == "" && len(desc.Source.SPIRV) == 0 {
 		return &ShaderModule{source: desc.Source, device: d}, nil
 	}
 
@@ -627,13 +631,16 @@ func (d *Device) CreateShaderModule(desc *hal.ShaderModuleDescriptor) (hal.Shade
 
 	lowered, err := shaderir.LowerDescriptor(desc)
 	if err != nil {
+		if desc.Source.WGSL == "" {
+			return nil, fmt.Errorf("metal: %w", err)
+		}
 		return nil, fmt.Errorf("metal: failed to parse WGSL: %w", err)
 	}
 
 	// Extract workgroup sizes from entry points for compute shaders
 	workgroupSizes := extractWorkgroupSizes(lowered.IR)
 
-	hal.Logger().Debug("metal: WGSL→IR lowering",
+	hal.Logger().Debug("metal: shader→IR lowering",
 		"elapsed", time.Since(start),
 		"entryPoints", len(lowered.IR.EntryPoints),
 	)
@@ -652,8 +659,8 @@ type compiledLibrary struct {
 	library         ID // id<MTLLibrary>; the caller must release it
 	entrypointNames map[string]string
 	// sizesBindings lists the bindings whose byte size the kernel needs, in
-	// the field order that naga uses. It is empty if the shader has no
-	// runtime-sized array.
+	// the field order that naga uses. It is empty if the entry point uses no
+	// runtime-sized array, even when another one of the module does.
 	sizesBindings []ir.ResourceBinding
 	// sizesSlot is the buffer slot that the `_buffer_sizes` argument was
 	// compiled with. It has a meaning only if sizesBindings is not empty.
@@ -676,6 +683,10 @@ type librarySpec struct {
 	stage      ir.ShaderStage
 	entryPoint string
 	constants  map[string]float64
+	// pointSize is set for the vertex stage of a pipeline that draws
+	// points: Metal leaves a point's size undefined unless the vertex
+	// function writes [[point_size]], which WGSL cannot, so naga writes 1.
+	pointSize bool
 }
 
 // compileLibrary writes MSL for one pipeline stage, the entry point of spec,
@@ -687,7 +698,7 @@ type librarySpec struct {
 // from layout.per_stage_map, one entry point per library).
 func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, spec librarySpec) (*compiledLibrary, error) {
 	if module == nil || module.irModule == nil {
-		return nil, fmt.Errorf("metal: shader module has no WGSL source")
+		return nil, fmt.Errorf("metal: shader module has no WGSL or SPIR-V source")
 	}
 
 	start := time.Now()
@@ -705,24 +716,42 @@ func (d *Device) compileLibrary(module *ShaderModule, layout *PipelineLayout, sp
 	}
 
 	stageLayout := layout.stage(pipelineStage(spec.stage))
+	// runtimeArrays is false when the module has no runtime-sized array, for
+	// the check against naga's RequiresSizesBuffer below.
+	runtimeArrays := false
 	if stageLayout.SizesSlot >= 0 {
 		bindings, err := mslmap.RuntimeArrayBindings(stage.IR)
 		if err != nil {
 			return nil, fmt.Errorf("metal: %w", err)
 		}
-		out.sizesBindings = bindings
-		out.sizesSlot = stageLayout.SizesSlot
+		runtimeArrays = len(bindings) > 0
+		// The list is the whole module's, as naga numbers the fields, but an
+		// entry point that uses none of them has no `_buffer_sizes` argument
+		// and needs no upload (#484).
+		if mslmap.EntryPointUsesRuntimeArray(stage.IR, stage.Info, spec.stage, spec.entryPoint) {
+			out.sizesBindings = bindings
+			out.sizesSlot = stageLayout.SizesSlot
+		}
 	}
 	options := stageLayout.Options(spec.stage, spec.entryPoint)
 	// naga writes for this version and refuses features of newer ones;
 	// newLibraryWithSource compiles at the same version.
 	options.LangVersion = d.adapter.compileOptions.mslVersion
+	options.AllowAndForcePointSize = spec.pointSize
 
 	mslSource, info, err := msl.Compile(stage.IR, options)
 	if err != nil {
 		return nil, fmt.Errorf("metal: failed to compile to MSL: %w", shaderir.BackendError(err))
 	}
-	if info.RequiresSizesBuffer && len(out.sizesBindings) == 0 {
+	// naga reports RequiresSizesBuffer for the whole module (any global with
+	// a runtime-sized array), not for the entry point written, so a stage
+	// without a sizes slot may see it set: a vertex function sharing a module
+	// with a fragment function that reads a fragment-only runtime array
+	// (#472). Such a stage needs no sizes; an entry point that does use a
+	// runtime array without a slot is refused by naga itself, which then
+	// finds no binding for the array or its sizes buffer. The check stands
+	// only where a slot was reserved, as it did before per-stage layouts.
+	if info.RequiresSizesBuffer && stageLayout.SizesSlot >= 0 && !runtimeArrays {
 		return nil, fmt.Errorf("metal: shader requires a buffer sizes argument but no runtime-sized array binding was found")
 	}
 	out.entrypointNames = info.EntryPointNames
@@ -819,7 +848,8 @@ func (d *Device) CreateRenderPipeline(desc *hal.RenderPipelineDescriptor) (hal.R
 		return nil, fmt.Errorf("metal: invalid vertex shader module")
 	}
 	vertexLib, err := d.compileLibrary(vertexModule, pipeLayout,
-		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants})
+		librarySpec{stage: ir.StageVertex, entryPoint: desc.Vertex.EntryPoint, constants: desc.Vertex.Constants,
+			pointSize: desc.Primitive.Topology == gputypes.PrimitiveTopologyPointList})
 	if err != nil {
 		return nil, err
 	}

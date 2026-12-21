@@ -5,6 +5,7 @@ package queue
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -58,6 +59,23 @@ type Queue struct {
 	// happens in postSubmit with the ACTUAL submission index (not the stale
 	// lastSubmissionIndex); a failed HAL submit releases them at once.
 	transits []transitRecording
+
+	// submitList is the HAL command buffer list assembleSubmission fills,
+	// kept between Submits so each one does not allocate a new list. Only
+	// submitLocked uses it, with mu held. No HAL Submit keeps the list past
+	// the call, and its entries are cleared after each use so a spent list
+	// does not pin command buffers.
+	submitList []hal.CommandBuffer
+
+	// writeDst, writeLayout and writeSize hold the HAL form of the write
+	// writeTextureLocked passes down, so the pointers the HAL takes point
+	// here instead of at three new heap objects per call. Only
+	// writeTextureLocked uses them, with mu held. Every backend and the
+	// pending writes read them during the call and keep copies, never the
+	// pointers; writeDst's texture is cleared after each write.
+	writeDst    hal.ImageCopyTexture
+	writeLayout hal.ImageDataLayout
+	writeSize   hal.Extent3D
 }
 
 // transitRecording is one barrier command buffer and the pooled encoder that
@@ -171,6 +189,10 @@ func (q *Queue) submitLocked(commandBuffers []*encoder.CommandBuffer) (uint64, e
 			return 0, err
 		}
 	}
+	if err := q.validateAccelerationStructureActions(commandBuffers); err != nil {
+		q.device.ReportSubmitValidationError(err.Error())
+		return 0, err
+	}
 
 	// Flush pending writes (the domain takes its own lock), then go on to
 	// HAL submit without it.
@@ -196,6 +218,7 @@ func (q *Queue) submitLocked(commandBuffers []*encoder.CommandBuffer) (uint64, e
 	}
 
 	subIdx, err := q.hal.Submit(allBuffers)
+	q.recycleSubmitList(allBuffers)
 	if err != nil {
 		// The device tracker already holds the usages these command buffers
 		// would have left, and their barriers are dropped with the transits.
@@ -252,12 +275,17 @@ func (q *Queue) submitLocked(commandBuffers []*encoder.CommandBuffer) (uint64, e
 // 3. Triages deferred resource destructions
 func (q *Queue) postSubmit(subIdx uint64, commandBuffers []*encoder.CommandBuffer) {
 	// Mark all command buffers as submitted to prevent double-submit (VAL-A6),
-	// and drop the encode-time reference sets. This runs before the DestroyQueue
-	// lookup below: the HAL submit has already succeeded, so these buffers are
-	// spent whether or not there is a queue to triage.
+	// drop the encode-time reference sets, and release the usage trackers the
+	// queue has already merged into the device trackers (injectBarriers during
+	// assembleSubmission). This runs before the DestroyQueue lookup below: the
+	// HAL submit has already succeeded, so these buffers are spent whether or
+	// not there is a queue to triage. A spent buffer cannot be resubmitted, so
+	// nothing reads its trackers again; dropping them keeps a retained
+	// submitted handle from pinning them (P1-CORE-046).
 	for _, cb := range commandBuffers {
 		if cb != nil {
 			cb.MarkSubmitted()
+			cb.DropTrackers()
 		}
 	}
 
@@ -276,6 +304,17 @@ func (q *Queue) postSubmit(subIdx uint64, commandBuffers []*encoder.CommandBuffe
 	}
 	if len(allRefs) > 0 {
 		dq.TrackSubmission(subIdx, allRefs)
+	}
+
+	// Free acceleration structure scratch and staging buffers after the GPU
+	// completes this submission (Rust TempResource).
+	for _, cb := range commandBuffers {
+		if cb == nil {
+			continue
+		}
+		if destroy := cb.Core().TakeTempBufferDestroyer(); destroy != nil {
+			dq.Defer(subIdx, "ASTempBuffers", destroy)
+		}
 	}
 
 	// Schedule HAL encoder recycling after GPU completion (BUG-DX12-004).
@@ -496,15 +535,19 @@ func (q *Queue) submitOneUnderLock(cb *encoder.CommandBuffer) error {
 // writeTextureLocked writes a validated upload with q.mu held: into the
 // pending writes (DX12/Vulkan/Metal) or at once through the HAL.
 func (q *Queue) writeTextureLocked(dst *ImageCopyTexture, data []byte, layout *ImageDataLayout, size *Extent3D) error {
-	halDst := dst.toHAL()
-	halLayout := layout.toHAL()
-	halSize := size.toHAL()
+	halDst := dst.toHALInto(&q.writeDst)
+	q.writeLayout = layout.toHAL()
+	q.writeSize = size.toHAL()
 
+	var err error
 	if q.pending != nil {
-		return q.pending.WriteTexture(dst.Texture, halDst, data, &halLayout, &halSize)
+		err = q.pending.WriteTexture(dst.Texture, halDst, data, &q.writeLayout, &q.writeSize)
+	} else {
+		err = q.hal.WriteTexture(halDst, data, &q.writeLayout, &q.writeSize)
 	}
-
-	return q.hal.WriteTexture(halDst, data, &halLayout, &halSize)
+	// Drop the texture reference so the idle queue does not pin it.
+	q.writeDst.Texture = nil
+	return err
 }
 
 // stencilUploadLabel is the debug label of the encoder the queue records the
@@ -816,8 +859,11 @@ func validateSubmitTexture(tex *resource.Texture, index int) error {
 // "(wgpu internal) Transit" pass with insert_barriers_from_device_tracker,
 // close_and_push_front (queue.rs:1637-1674); pending writes inserted at
 // index 0 (queue.rs:1909-1912).
+//
+// The list is q.submitList, reused across Submits: the caller hands it back
+// with recycleSubmitList once the HAL submit returns.
 func (q *Queue) assembleSubmission(pendingCmdBuf hal.CommandBuffer, commandBuffers []*encoder.CommandBuffer) ([]hal.CommandBuffer, error) {
-	allBuffers := make([]hal.CommandBuffer, 0, 1+2*len(commandBuffers))
+	allBuffers := slices.Grow(q.submitList[:0], 1+2*len(commandBuffers))
 	if pendingCmdBuf != nil {
 		allBuffers = append(allBuffers, pendingCmdBuf)
 	}
@@ -825,6 +871,7 @@ func (q *Queue) assembleSubmission(pendingCmdBuf hal.CommandBuffer, commandBuffe
 		transit, err := q.injectBarriers(commandBuffers[i : i+1])
 		if err != nil {
 			q.releaseTransits()
+			q.recycleSubmitList(allBuffers)
 			return nil, fmt.Errorf("wgpu: submit barrier injection: %w", err)
 		}
 		if transit != nil {
@@ -833,6 +880,15 @@ func (q *Queue) assembleSubmission(pendingCmdBuf hal.CommandBuffer, commandBuffe
 		allBuffers = append(allBuffers, cb.HALBufferList()...)
 	}
 	return allBuffers, nil
+}
+
+// recycleSubmitList clears a list assembleSubmission returned and keeps its
+// backing array for the next Submit. The HAL submit has returned by then and
+// no backend keeps the list, so only the command buffer references need
+// dropping.
+func (q *Queue) recycleSubmitList(list []hal.CommandBuffer) {
+	clear(list)
+	q.submitList = list[:0]
 }
 
 // releaseTransits returns the transit encoders of a Submit that never reached
@@ -865,11 +921,6 @@ func (q *Queue) injectBarriers(commandBuffers []*encoder.CommandBuffer) (hal.Com
 		return nil, nil //nolint:nilnil // no tracker = no barriers needed
 	}
 
-	// Build resolvers that map TrackerIndex -> hal resource from all
-	// resources referenced by the submitted command buffers.
-	texResolver := buildTrackerIndexResolver(commandBuffers)
-	bufResolver := buildBufferTrackerIndexResolver(commandBuffers)
-
 	// Merge each command buffer's textureScope into the device tracker,
 	// accumulating all pending transitions.
 	texTransitions := mergeTextureScopes(tracker, commandBuffers)
@@ -886,6 +937,15 @@ func (q *Queue) injectBarriers(commandBuffers []*encoder.CommandBuffer) (hal.Com
 	if q.device.EncoderPool() == nil {
 		return nil, nil //nolint:nilnil // no pool = cannot create barrier CB
 	}
+
+	// Build resolvers that map TrackerIndex -> hal resource from all
+	// resources referenced by the submitted command buffers. Only the
+	// barrier recording reads them, so a submission with no transitions (the
+	// common steady-state case) does not build them. They read the resources'
+	// own HAL handles and tracker indices, which the merges above do not
+	// change, so building them after the merges resolves the same handles.
+	texResolver := buildTrackerIndexResolver(commandBuffers)
+	bufResolver := buildBufferTrackerIndexResolver(commandBuffers)
 	return q.recordAndTrackAllBarriers(texTransitions, bufTransitions, texResolver, bufResolver)
 }
 
@@ -1082,4 +1142,23 @@ func releaseSubmittedInternal(commandBuffers []*encoder.CommandBuffer) {
 			cb.ReleaseInternal()
 		}
 	}
+}
+
+// validateAccelerationStructureActions validates the acceleration structure
+// builds and uses of the command buffers of a Submit call, in submission
+// order, assigning build indices (Rust validate_acceleration_structure_actions).
+// Runs after every command buffer passed validateCommandBufferForSubmit, so a
+// rejected Submit assigns no build index.
+func (q *Queue) validateAccelerationStructureActions(commandBuffers []*encoder.CommandBuffer) error {
+	if q.device == nil || q.device.Core() == nil {
+		return nil
+	}
+	coreBuffers := make([]*core.CoreCommandBuffer, 0, len(commandBuffers))
+	for _, cb := range commandBuffers {
+		coreBuffers = append(coreBuffers, cb.Core())
+	}
+	if err := q.device.Core().ValidateAccelerationStructureActions(coreBuffers); err != nil {
+		return fmt.Errorf("wgpu: Submit: %w", err)
+	}
+	return nil
 }

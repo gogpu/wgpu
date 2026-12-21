@@ -46,12 +46,22 @@ type Writes struct {
 	// buffer writes. nil for non-batching backends.
 	belt *staging.Belt
 
+	// textureOffsetAlignment is the alignment of a texture write's staging
+	// offset: the row pitch alignment, or the backend's
+	// hal.Alignments.BufferCopyOffset where that is larger (512 on D3D12,
+	// D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT).
+	textureOffsetAlignment uint64
+
 	// encoder is the shared command encoder for recording copy commands.
 	// nil until the first write in a batch. Acquired from pool by activate().
 	encoder hal.CommandEncoder
 
 	// isRecording is true when encoder has had BeginEncoding called.
 	isRecording bool
+
+	// lastSubmitted is the index of the queue's last submission, which
+	// RecordSubmission gets.
+	lastSubmitted uint64
 
 	// staging holds staging buffers that must remain alive until the GPU
 	// completes the submission that references them. Moved to inflight on flush.
@@ -133,15 +143,18 @@ type inflightSubmission struct {
 // that do not implement the interface, the default 64MB cap is used.
 //
 // tracker is the device tracker that batched writes update (nil in unit tests
-// that do not exercise barriers).
-func New(halDevice hal.Device, halQueue hal.Queue, pool core.HalEncoderPool, tracker *core.DeviceTracker) *Writes {
+// that do not exercise barriers). alignments are the adapter's
+// (hal.Capabilities.AlignmentsMask); texture writes place their staging at
+// alignments.BufferCopyOffset, as Rust wgpu-core places a write_texture's.
+func New(halDevice hal.Device, halQueue hal.Queue, pool core.HalEncoderPool, tracker *core.DeviceTracker, alignments hal.Alignments) *Writes {
 	pw := &Writes{
-		halDevice:    halDevice,
-		halQueue:     halQueue,
-		tracker:      tracker,
-		dstBuffers:   make(map[hal.Buffer]struct{}),
-		dstTextures:  make(map[hal.Texture][]*resource.Texture),
-		usesBatching: halQueue.SupportsCommandBufferCopies(),
+		halDevice:              halDevice,
+		halQueue:               halQueue,
+		tracker:                tracker,
+		dstBuffers:             make(map[hal.Buffer]struct{}),
+		dstTextures:            make(map[hal.Texture][]*resource.Texture),
+		usesBatching:           halQueue.SupportsCommandBufferCopies(),
+		textureOffsetAlignment: max(pendingWritesRowPitchAlignment, alignments.BufferCopyOffset),
 	}
 	if pw.usesBatching {
 		pw.pool = pool
@@ -308,7 +321,13 @@ func (pw *Writes) WriteTexture(
 	// Host-writable textures (Metal Shared on Apple Silicon UMA) accept direct
 	// CPU writes without staging buffers or GPU copy commands. Bypass the
 	// staging belt to avoid allocating ~width*height*4 bytes per frame.
-	if hw, ok := dst.Texture.(interface{ IsHostWritable() bool }); ok && hw.IsHostWritable() {
+	// The CPU write lands at once, so it keeps queue order only when nothing
+	// before it can still reach the texture: no copy in the belt waits for
+	// the next submit, and the GPU has completed every submission. Otherwise
+	// a clear or draw already submitted, or a copy waiting in the belt, would
+	// land after it. (PollCompleted is an atomic load on Metal.)
+	if hw, ok := dst.Texture.(interface{ IsHostWritable() bool }); ok && hw.IsHostWritable() &&
+		!pw.isRecording && pw.halQueue.PollCompleted() >= pw.lastSubmitted {
 		return pw.halQueue.WriteTexture(dst, data, layout, size)
 	}
 
@@ -336,8 +355,11 @@ func (pw *Writes) WriteTexture(
 	// otherwise writes into pw.alignBuf (grown on demand, never shrunk, reused each call).
 	stagingData := alignTextureDataInto(&pw.alignBuf, data, layout.Offset, bytesPerRow, alignedBytesPerRow, rowsPerImage, depthOrLayers, stagingSize)
 
-	// Allocate from staging belt (ring-buffer of reusable chunks).
-	alloc, err := pw.belt.Allocate(stagingSize, stagingData)
+	// Allocate from staging belt (ring-buffer of reusable chunks), at an
+	// offset the backend can copy into a texture from: D3D12 cannot place a
+	// footprint at an offset that is not a multiple of 512, and the copy
+	// would be dropped.
+	alloc, err := pw.belt.AllocateAligned(stagingSize, pw.textureOffsetAlignment, stagingData)
 	if err != nil {
 		return fmt.Errorf("wgpu: pending writes: staging belt allocate texture: %w", err)
 	}
@@ -723,6 +745,7 @@ func (pw *Writes) RecordSubmission(subIdx, completedIndex uint64, cmdBuf hal.Com
 			dstRefs:         dstRefs,
 		})
 	}
+	pw.lastSubmitted = subIdx
 	// The belt's finish() ran during Flush, before Submit knew the index.
 	if pw.belt != nil {
 		pw.belt.SetLastSubmissionIndex(subIdx)

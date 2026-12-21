@@ -169,7 +169,10 @@ func (d *Device) CreateBindGroupLayout(desc *BindGroupLayoutDescriptor) (*BindGr
 	if desc == nil {
 		return nil, fmt.Errorf("wgpu: bind group layout descriptor is nil")
 	}
-	entries := convertBindGroupLayoutEntries(desc.Entries)
+	entries, err := convertBindGroupLayoutEntries(desc.Entries)
+	if err != nil {
+		return nil, err
+	}
 	jsDesc := browser.BuildBindGroupLayoutDescriptor(desc.Label, entries)
 	impl, err := d.impl.CreateBindGroupLayout(jsDesc)
 	if err != nil {
@@ -203,6 +206,9 @@ func (d *Device) CreatePipelineLayout(desc *PipelineLayoutDescriptor) (*Pipeline
 func (d *Device) CreateBindGroup(desc *BindGroupDescriptor) (*BindGroup, error) {
 	if desc == nil {
 		return nil, fmt.Errorf("wgpu: bind group descriptor is nil")
+	}
+	if err := rejectAccelerationStructureEntries(desc.Entries); err != nil {
+		return nil, err
 	}
 	var layoutRef js.Value
 	if desc.Layout != nil && desc.Layout.impl.Browser() != nil {
@@ -363,10 +369,14 @@ func (d *Device) Release() {
 // --- Descriptor conversion helpers ---
 
 // convertBindGroupLayoutEntries converts Go BindGroupLayoutEntry slice to
-// browser.BindGroupLayoutEntryJS slice for JS object construction.
-func convertBindGroupLayoutEntries(entries []gputypes.BindGroupLayoutEntry) []browser.BindGroupLayoutEntryJS {
+// browser.BindGroupLayoutEntryJS slice for JS object construction. It
+// rejects acceleration structure entries, which WebGPU does not define.
+func convertBindGroupLayoutEntries(entries []gputypes.BindGroupLayoutEntry) ([]browser.BindGroupLayoutEntryJS, error) {
 	result := make([]browser.BindGroupLayoutEntryJS, len(entries))
 	for i, e := range entries {
+		if e.AccelerationStructure != nil {
+			return nil, errAccelerationStructureBindings()
+		}
 		entry := browser.BindGroupLayoutEntryJS{
 			Binding:    e.Binding,
 			Visibility: uint32(e.Visibility),
@@ -399,7 +409,7 @@ func convertBindGroupLayoutEntries(entries []gputypes.BindGroupLayoutEntry) []br
 		}
 		result[i] = entry
 	}
-	return result
+	return result, nil
 }
 
 // convertBindGroupEntries converts Go BindGroupEntry slice to

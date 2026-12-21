@@ -4,6 +4,7 @@
 package metal
 
 import (
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -239,19 +240,23 @@ func TestSubmitLoopReleasesEveryUnit(t *testing.T) {
 
 	var commits, lastCalls int
 	var lastRaw uintptr
-	runSubmit(batch, submitHooks{
-		onLast: func(raw uintptr, subIdx uint64) {
+	err := runSubmit(batch, submitHooks{
+		onLast: func(raw uintptr, subIdx uint64) error {
 			lastCalls++
 			lastRaw = raw
 			if subIdx != 7 {
 				t.Errorf("onLast subIdx = %d, want 7", subIdx)
 			}
+			return nil
 		},
 		commit: func(raw uintptr) {
 			commits++
 		},
 	}, 7)
 
+	if err != nil {
+		t.Fatalf("runSubmit: %v", err)
+	}
 	if commits != buffers {
 		t.Fatalf("commits = %d, want %d", commits, buffers)
 	}
@@ -276,10 +281,13 @@ func TestSubmitLoopSkipsEmptySlots(t *testing.T) {
 		t.Fatal("TryAcquire = false, want true")
 	}
 	unit := newCommandBudgetUnit(b)
-	runSubmit([]budgetedSubmit{{raw: 5, unit: &unit}, {}}, submitHooks{
-		onLast: func(uintptr, uint64) { lastCalls++ },
+	err := runSubmit([]budgetedSubmit{{raw: 5, unit: &unit}, {}}, submitHooks{
+		onLast: func(uintptr, uint64) error { lastCalls++; return nil },
 		commit: func(uintptr) { commits++ },
 	}, 1)
+	if err != nil {
+		t.Fatalf("runSubmit: %v", err)
+	}
 	if commits != 1 || lastCalls != 0 {
 		t.Fatalf("commit/last calls = %d/%d, want 1/0 for a zero last slot", commits, lastCalls)
 	}
@@ -293,14 +301,56 @@ func TestSubmitLoopSkipsEmptySlots(t *testing.T) {
 		t.Fatal("TryAcquire = false, want true")
 	}
 	unit = newCommandBudgetUnit(b)
-	runSubmit([]budgetedSubmit{{}, {raw: 6, unit: &unit}}, submitHooks{
-		onLast: func(uintptr, uint64) { lastCalls++ },
+	err = runSubmit([]budgetedSubmit{{}, {raw: 6, unit: &unit}}, submitHooks{
+		onLast: func(uintptr, uint64) error { lastCalls++; return nil },
 		commit: func(uintptr) { commits++ },
 	}, 1)
+	if err != nil {
+		t.Fatalf("runSubmit: %v", err)
+	}
 	if commits != 1 || lastCalls != 1 {
 		t.Fatalf("commit/last calls = %d/%d, want 1/1", commits, lastCalls)
 	}
 	if got := b.Outstanding(); got != 0 {
 		t.Fatalf("Outstanding = %d, want 0", got)
+	}
+}
+
+// TestSubmitLoopCommitsNothingWhenTrackingFails pins the fail-closed submit: a
+// batch whose completion cannot be tracked must not reach the GPU, or
+// PollCompleted could report it completed while it runs. runSubmit returns the
+// error, commits no buffer, and leaves every unit to the buffer's destruction.
+func TestSubmitLoopCommitsNothingWhenTrackingFails(t *testing.T) {
+	const buffers = 3
+	b := newCommandBudget(buffers)
+	batch := make([]budgetedSubmit, buffers)
+	for i := range batch {
+		if _, ok := b.TryAcquire(); !ok {
+			t.Fatalf("TryAcquire #%d = false, want true", i+1)
+		}
+		unit := newCommandBudgetUnit(b)
+		batch[i] = budgetedSubmit{raw: uintptr(100 + i), unit: &unit}
+	}
+
+	tracking := errors.New("no completion block")
+	var commits int
+	err := runSubmit(batch, submitHooks{
+		onLast: func(uintptr, uint64) error { return tracking },
+		commit: func(uintptr) { commits++ },
+	}, 1)
+	if !errors.Is(err, tracking) {
+		t.Fatalf("runSubmit error = %v, want %v", err, tracking)
+	}
+	if commits != 0 {
+		t.Fatalf("commits = %d, want 0: a buffer reached the GPU without completion tracking", commits)
+	}
+	if got := b.Outstanding(); got != buffers {
+		t.Fatalf("Outstanding = %d, want %d: an uncommitted buffer's unit was returned", got, buffers)
+	}
+	for i := range batch {
+		batch[i].unit.release()
+	}
+	if got := b.Outstanding(); got != 0 {
+		t.Fatalf("Outstanding after the buffers' destruction = %d, want 0", got)
 	}
 }

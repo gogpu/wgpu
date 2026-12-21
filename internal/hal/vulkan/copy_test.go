@@ -49,6 +49,51 @@ func TestConvertBufferImageCopyRegionsUsesDepthFor3DTextures(t *testing.T) {
 	}
 }
 
+// TestConvertImageCopyRegionsLayers: a texture-to-texture copy takes a 2D
+// side's layers from Origin.Z in its subresource, its z offset 0, and a 3D
+// side's slices in its z offset, its subresource one layer; the extent is
+// one deep unless a side is 3D.
+func TestConvertImageCopyRegionsLayers(t *testing.T) {
+	type side struct {
+		layer, layerCount uint32
+		offsetZ           int32
+	}
+	tests := []struct {
+		name     string
+		src, dst gputypes.TextureDimension
+		wantSrc  side
+		wantDst  side
+		depth    uint32
+	}{
+		{"2d to 2d", gputypes.TextureDimension2D, gputypes.TextureDimension2D, side{1, 2, 0}, side{3, 2, 0}, 1},
+		{"3d to 3d", gputypes.TextureDimension3D, gputypes.TextureDimension3D, side{0, 1, 1}, side{0, 1, 3}, 2},
+		{"3d to 2d", gputypes.TextureDimension3D, gputypes.TextureDimension2D, side{0, 1, 1}, side{3, 2, 0}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			regions := []hal.TextureCopy{{
+				SrcBase: hal.ImageCopyTexture{Origin: hal.Origin3D{X: 2, Y: 3, Z: 1}, Aspect: gputypes.TextureAspectAll},
+				DstBase: hal.ImageCopyTexture{Origin: hal.Origin3D{X: 4, Y: 5, Z: 3}, Aspect: gputypes.TextureAspectAll},
+				Size:    hal.Extent3D{Width: 8, Height: 4, DepthOrArrayLayers: 2},
+			}}
+			src := &Texture{format: gputypes.TextureFormatRGBA8Unorm, dimension: tt.src}
+			dst := &Texture{format: gputypes.TextureFormatRGBA8Unorm, dimension: tt.dst}
+			got := convertImageCopyRegions(regions, src, dst)[0]
+			gotSrc := side{got.SrcSubresource.BaseArrayLayer, got.SrcSubresource.LayerCount, got.SrcOffset.Z}
+			gotDst := side{got.DstSubresource.BaseArrayLayer, got.DstSubresource.LayerCount, got.DstOffset.Z}
+			if gotSrc != tt.wantSrc || gotDst != tt.wantDst {
+				t.Fatalf("src layer+count, z = %v, dst = %v; want %v, %v", gotSrc, gotDst, tt.wantSrc, tt.wantDst)
+			}
+			if got.SrcOffset.X != 2 || got.SrcOffset.Y != 3 || got.DstOffset.X != 4 || got.DstOffset.Y != 5 {
+				t.Fatalf("offsets = %v, %v; want x, y 2, 3 and 4, 5", got.SrcOffset, got.DstOffset)
+			}
+			if got.Extent != (vk.Extent3D{Width: 8, Height: 4, Depth: tt.depth}) {
+				t.Fatalf("extent = %v, want 8x4x%d", got.Extent, tt.depth)
+			}
+		})
+	}
+}
+
 // TestConvertBufferImageCopyRegionsAspect: a buffer-texture copy names the
 // aspect of the texture format it copies, DEPTH for a depth format and STENCIL
 // for Stencil8, never COLOR (VUID-vkCmdCopyBufferToImage-imageSubresource-09105;

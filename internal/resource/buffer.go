@@ -4,7 +4,6 @@ package resource
 
 import (
 	"context"
-	"log/slog"
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -333,7 +332,7 @@ func (b *Buffer) armCleanup() {
 		if !ref.released.CompareAndSwap(false, true) {
 			return
 		}
-		slog.Warn("wgpu: Buffer released by GC (missing explicit Release)", "label", ref.label)
+		hal.Logger().Warn("wgpu: Buffer released by GC (missing explicit Release)", "label", ref.label)
 		if ref.ref != nil {
 			ref.ref.Drop()
 		} else {

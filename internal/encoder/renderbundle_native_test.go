@@ -367,6 +367,50 @@ func TestRenderBundleCopiesOffsets(t *testing.T) {
 	}
 }
 
+// TestRenderBundleKeepsEachDrawsOffsets records two draws that bind the same
+// slot with different dynamic offsets, executes the bundle, and checks the
+// backend sees each draw's own offsets. The binder reuses its offsets array
+// between SetBindGroup calls, so a bundle command that kept the binder's
+// slice instead of a copy saw the second call rewrite the first: [512] [512].
+func TestRenderBundleKeepsEachDrawsOffsets(t *testing.T) {
+	rig := newBundleTestRig(t)
+	layout := rebindLayout(true)
+	// A 1024-byte dynamic uniform bound at [0, 256): offsets 256 and 512 are
+	// both aligned and in range.
+	group := resource.NewBindGroup(&resource.BindGroupInit{
+		HAL:    &testHALRenderResource{},
+		Device: rig.view,
+		Layout: layout,
+		Ref:    core.NewResourceRef("BindGroup:test", nil),
+		DynamicBindings: []core.DynamicBinding{
+			{Binding: 0, BindingType: gputypes.BufferBindingTypeUniform, BufferSize: 1024, BindingEnd: 256, MaxDynamicOffset: 768},
+		},
+	})
+	pipe := rig.pipeline(rgba8Formats, layout)
+
+	enc := rig.encoder(t, nil)
+	enc.SetPipeline(pipe)
+	enc.SetBindGroup(0, group, []uint32{256})
+	enc.Draw(gputypes.DrawArgs{VertexCount: 3, InstanceCount: 1})
+	enc.SetBindGroup(0, group, []uint32{512})
+	enc.Draw(gputypes.DrawArgs{VertexCount: 3, InstanceCount: 1})
+	bundle, err := enc.Finish(nil)
+	if err != nil {
+		t.Fatalf("Finish() error = %v", err)
+	}
+
+	encoder, pass := rig.beginPass(t, true)
+	pass.ExecuteBundles(bundle)
+	_ = pass.End()
+	if _, err := encoder.Finish(); err != nil {
+		t.Fatalf("CommandEncoder.Finish() error = %v", err)
+	}
+	want := []string{"SetPipeline", "SetBindGroup(0, [256])", "Draw(3)", "SetBindGroup(0, [512])", "Draw(3)"}
+	if !slices.Equal(rig.pass.calls, want) {
+		t.Fatalf("backend calls =\n%q\nwant\n%q", rig.pass.calls, want)
+	}
+}
+
 // TestRenderBundleEncoderAfterFinish checks that commands after Finish are
 // ignored and that a second Finish fails.
 func TestRenderBundleEncoderAfterFinish(t *testing.T) {
