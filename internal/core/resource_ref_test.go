@@ -120,3 +120,45 @@ func TestResourceRef_ConcurrentCloneDrop(t *testing.T) {
 		t.Errorf("want refCount=0, got %d", got)
 	}
 }
+
+func TestResourceRefTryClone(t *testing.T) {
+	var drops atomic.Int32
+	ref := NewResourceRef("lease", func() { drops.Add(1) })
+	if !ref.TryClone() {
+		t.Fatal("live reference rejected")
+	}
+	ref.Drop()
+	if drops.Load() != 0 {
+		t.Fatal("resource destroyed while borrowed")
+	}
+	ref.Drop()
+	if ref.TryClone() || drops.Load() != 1 {
+		t.Fatal("destroyed resource resurrected")
+	}
+}
+
+func TestResourceRefTryCloneDuringFinalDrop(t *testing.T) {
+	for range 100 {
+		var drops atomic.Int32
+		ref := NewResourceRef("lease", func() { drops.Add(1) })
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				<-start
+				if ref.TryClone() {
+					if drops.Load() != 0 {
+						t.Error("borrow overlapped destruction")
+					}
+					ref.Drop()
+				}
+			})
+		}
+		close(start)
+		ref.Drop()
+		wg.Wait()
+		if ref.RefCount() != 0 || drops.Load() != 1 {
+			t.Fatal("unbalanced final drop")
+		}
+	}
+}

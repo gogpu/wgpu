@@ -85,3 +85,19 @@ func (s *Surface) HAL() hal.Handles {
 	}
 	return s.halHandles()
 }
+
+// BorrowMetalTexture returns the underlying id<MTLTexture> for read-only use
+// by an external Metal consumer and an idempotent function to return it.
+// It returns (0, nil) unless t is a live, non-surface texture created with
+// TextureUsageTextureBinding on the native Go Metal backend.
+//
+// The borrow keeps the allocation alive across [Texture.Release]. It neither
+// waits for GPU work nor prevents writes. Keep the device alive, synchronize
+// writes with external reads, and call done after the last GPU read completes.
+// Do not send -release to the handle.
+func (t *Texture) BorrowMetalTexture() (handle uintptr, done func()) {
+	if t == nil {
+		return 0, nil
+	}
+	return t.borrowMetalTexture()
+}

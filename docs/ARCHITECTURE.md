@@ -6,7 +6,9 @@ This document describes the architecture of `wgpu` — the unified Go WebGPU pac
 
 **If implementation CAN be hidden — it MUST be hidden.**
 
-The root package (`github.com/gogpu/wgpu`) is the public API. Implementation lives in `internal/core` (validation and state tracking), `internal/hal` (backends) and other `internal/` sub-packages (browser backend, indirect draw helpers, pipeline cache, ray tracing, shader lowering, render-loop threading). The public interop surface is the thin `hal` package — `BackendKind` and `Handles`, with the `Instance.HAL()`, `Adapter.HAL()`, `Device.HAL()` and `Surface.HAL()` accessors — which reports the native objects behind a wgpu object; the backends themselves are not importable because they live under `internal/` (#329).
+The root package (`github.com/gogpu/wgpu`) is the public API. Implementation lives in `internal/core` (validation and state tracking), `internal/hal` (backends) and other `internal/` sub-packages (browser backend, indirect draw helpers, pipeline cache, ray tracing, shader lowering, render-loop threading). The thin `hal` package — `BackendKind` and `Handles`, with the `Instance.HAL()`, `Adapter.HAL()`, `Device.HAL()` and `Surface.HAL()` accessors — reports the native objects behind a wgpu object; the backends themselves are not importable because they live under `internal/` (#329).
+
+`Texture.BorrowMetalTexture()` pins the texture's resource reference rather than exposing a HAL implementation type. The caller can release the texture wrapper while a native Metal read is in flight. The borrow does not synchronize queues or extend the device lifetime.
 
 New implementation code goes into `internal/` sub-packages, where Go's `internal/` mechanism keeps it out of the public API.
 
