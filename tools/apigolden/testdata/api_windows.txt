@@ -839,6 +839,7 @@ func SurfaceToHandle(s *Surface) github.com/gogpu/gpucontext.Surface
 
 type Texture struct {
 }
+method (*Texture) BorrowMetalTexture() (handle uintptr, done func())
 method (*Texture) Format() github.com/gogpu/gputypes.TextureFormat
 method (*Texture) Release()
 

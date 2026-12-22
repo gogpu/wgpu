@@ -31,7 +31,9 @@
 // one across a wgpu call that recreates the object it names.
 //
 // wgpu creates its instance, adapter and device itself and never adopts a
-// caller's: these handles are the only native objects behind a wgpu object.
+// caller's. For a read-only borrow of an offscreen Metal texture, use
+// wgpu.Texture.BorrowMetalTexture instead. Its lifetime ends when the caller
+// returns the borrow, not when the texture wrapper is released.
 //
 // # Ownership
 //

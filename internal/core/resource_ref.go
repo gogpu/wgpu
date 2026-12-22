@@ -3,6 +3,7 @@
 package core
 
 import (
+	"math"
 	"sync/atomic"
 )
 
@@ -45,6 +46,17 @@ func NewResourceRef(label string, onZero func()) *ResourceRef {
 // Called when a new owner (e.g., an in-flight command buffer) takes a reference.
 func (r *ResourceRef) Clone() {
 	r.refCount.Add(1)
+}
+
+// TryClone acquires a reference only while the resource is live. Unlike Clone,
+// it is safe when another owner may concurrently drop the last reference.
+func (r *ResourceRef) TryClone() bool {
+	for n := r.refCount.Load(); n > 0 && n < math.MaxInt32; n = r.refCount.Load() {
+		if r.refCount.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+	return false
 }
 
 // Drop decrements the reference count by 1.

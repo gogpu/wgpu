@@ -3,6 +3,7 @@
 package resource
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/gogpu/gputypes"
@@ -197,6 +198,30 @@ func (t *Texture) Ref() *core.ResourceRef {
 		return nil
 	}
 	return t.coreTexture.Ref
+}
+
+// BorrowMetalTexture holds the tracked allocation across an external GPU read.
+func (t *Texture) BorrowMetalTexture() (uintptr, func()) {
+	ref := t.Ref()
+	if ref == nil || t.surface != nil || t.coreTexture.Usage()&gputypes.TextureUsageTextureBinding == 0 {
+		return 0, nil
+	}
+	if !ref.TryClone() {
+		return 0, nil
+	}
+	// Recheck the wrapper after pinning: Release can win while another owner
+	// still keeps the allocation alive. Never read a handle after final drop.
+	raw := t.ResolveHAL()
+	if raw == nil || t.device.Core().HALHandles().Kind != hal.PublicKind(hal.BackendIDMetal) {
+		ref.Drop()
+		return 0, nil
+	}
+	id := raw.NativeHandle()
+	if id == 0 {
+		ref.Drop()
+		return 0, nil
+	}
+	return id, sync.OnceFunc(ref.Drop)
 }
 
 // NeedsStencilBlit reports whether an upload into aspect of t must be lowered

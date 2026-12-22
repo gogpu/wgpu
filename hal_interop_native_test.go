@@ -9,6 +9,7 @@ import (
 	"github.com/gogpu/gputypes"
 	publichal "github.com/gogpu/wgpu/hal"
 	"github.com/gogpu/wgpu/internal/core"
+	"github.com/gogpu/wgpu/internal/hal"
 	"github.com/gogpu/wgpu/internal/hal/noop"
 	instancepkg "github.com/gogpu/wgpu/internal/instance"
 	surfacepkg "github.com/gogpu/wgpu/internal/surface"
@@ -157,4 +158,74 @@ func TestHALNativeReleasedObjects(t *testing.T) {
 			t.Fatalf("adapter of a released instance HAL() = %+v, want zero Handles", got)
 		}
 	})
+}
+
+// Give the no-op backend a nonzero texture handle even on non-Metal builds.
+// A foreign handle must never be handed out as an id<MTLTexture>.
+type borrowDevice struct {
+	noop.Device
+	kind publichal.BackendKind
+}
+
+func (d *borrowDevice) NativeHandles() publichal.Handles {
+	return publichal.Handles{Kind: d.kind}
+}
+
+func (*borrowDevice) CreateTexture(*hal.TextureDescriptor) (hal.Texture, error) {
+	return &borrowTexture{}, nil
+}
+
+type borrowTexture struct{ noop.Texture }
+
+func (*borrowTexture) NativeHandle() uintptr { return 42 }
+
+func newBorrowTexture(t *testing.T, kind publichal.BackendKind, usage gputypes.TextureUsage) *Texture {
+	t.Helper()
+	d := NewTestDeviceWithCore(core.NewDevice(&borrowDevice{kind: kind}, nil, 0, DefaultLimits(), "borrow"))
+	t.Cleanup(d.Release)
+	tex, err := d.CreateTexture(&TextureDescriptor{
+		Size: Extent3D{Width: 8}, Format: TextureFormatBGRA8Unorm, Usage: usage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tex.Release)
+	return tex
+}
+
+func TestBorrowMetalTexture(t *testing.T) {
+	tex := newBorrowTexture(t, publichal.KindMetal, TextureUsageTextureBinding)
+	ref := tex.impl.Ref()
+	handle, done := tex.BorrowMetalTexture()
+	if handle != 42 || done == nil {
+		t.Fatalf("borrow: handle = %d, has return function = %t", handle, done != nil)
+	}
+	tex.Release()
+	if h, release := tex.BorrowMetalTexture(); h != 0 || release != nil {
+		t.Fatal("released wrapper allowed a new borrow")
+	}
+	if got := ref.RefCount(); got != 1 {
+		t.Fatalf("references while borrowed = %d, want 1", got)
+	}
+	done()
+	done()
+	if got := ref.RefCount(); got != 0 {
+		t.Fatalf("references after return = %d, want 0", got)
+	}
+}
+
+func TestBorrowMetalTextureUnavailable(t *testing.T) {
+	for name, tex := range map[string]*Texture{
+		"nil":         nil,
+		"zero":        {},
+		"render only": newBorrowTexture(t, publichal.KindMetal, TextureUsageRenderAttachment),
+		"foreign":     newBorrowTexture(t, publichal.KindVulkan, TextureUsageTextureBinding),
+	} {
+		if h, done := tex.BorrowMetalTexture(); h != 0 || done != nil {
+			t.Errorf("%s: unexpected borrow", name)
+		}
+		if tex != nil && tex.impl != nil && tex.impl.Ref().RefCount() != 1 {
+			t.Errorf("%s: failed borrow changed the reference count", name)
+		}
+	}
 }
