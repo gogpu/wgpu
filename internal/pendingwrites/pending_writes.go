@@ -351,15 +351,30 @@ func (pw *Writes) WriteTexture(
 
 	stagingSize := uint64(alignedBytesPerRow) * uint64(rowsPerImage) * uint64(depthOrLayers)
 
-	// CPU copy with row pitch alignment. Returns data directly when no padding needed,
-	// otherwise writes into pw.alignBuf (grown on demand, never shrunk, reused each call).
-	stagingData := alignTextureDataInto(&pw.alignBuf, data, layout.Offset, bytesPerRow, alignedBytesPerRow, rowsPerImage, depthOrLayers, stagingSize)
+	// A write larger than one staging buffer is split into bands of rows, each
+	// with its own staging buffer and copy.
+	var alloc staging.Allocation
+	var bands []textureBand
+	var err error
+	if stagingSize > pw.belt.MaxStagingBufferSize {
+		blockHeight := uint32(1)
+		if owner != nil {
+			if _, h := owner.Format().BlockDimensions(); h > 0 {
+				blockHeight = h
+			}
+		}
+		bands, err = pw.stageTextureBands(dst, data, layout, size, bytesPerRow, alignedBytesPerRow, blockHeight)
+	} else {
+		// CPU copy with row pitch alignment. Returns data directly when no padding needed,
+		// otherwise writes into pw.alignBuf (grown on demand, never shrunk, reused each call).
+		stagingData := alignTextureDataInto(&pw.alignBuf, data, layout.Offset, bytesPerRow, alignedBytesPerRow, rowsPerImage, depthOrLayers, stagingSize)
 
-	// Allocate from staging belt (ring-buffer of reusable chunks), at an
-	// offset the backend can copy into a texture from: D3D12 cannot place a
-	// footprint at an offset that is not a multiple of 512, and the copy
-	// would be dropped.
-	alloc, err := pw.belt.AllocateAligned(stagingSize, pw.textureOffsetAlignment, stagingData)
+		// Allocate from staging belt (ring-buffer of reusable chunks), at an
+		// offset the backend can copy into a texture from: D3D12 cannot place a
+		// footprint at an offset that is not a multiple of 512, and the copy
+		// would be dropped.
+		alloc, err = pw.belt.AllocateAligned(stagingSize, pw.textureOffsetAlignment, stagingData)
+	}
 	if err != nil {
 		return fmt.Errorf("wgpu: pending writes: staging belt allocate texture: %w", err)
 	}
@@ -386,17 +401,23 @@ func (pw *Writes) WriteTexture(
 		}
 	}
 
-	// Record copy command (stack-allocate to avoid slice heap escape).
-	texCopy := [1]hal.BufferTextureCopy{{
-		BufferLayout: hal.ImageDataLayout{
-			Offset:       alloc.Offset,
-			BytesPerRow:  alignedBytesPerRow,
-			RowsPerImage: rowsPerImage,
-		},
-		TextureBase: *dst,
-		Size:        *size,
-	}}
-	enc.CopyBufferToTexture(alloc.Buffer, dst.Texture, texCopy[:])
+	if bands != nil {
+		for i := range bands {
+			enc.CopyBufferToTexture(bands[i].buffer, dst.Texture, bands[i].region[:])
+		}
+	} else {
+		// Record copy command (stack-allocate to avoid slice heap escape).
+		texCopy := [1]hal.BufferTextureCopy{{
+			BufferLayout: hal.ImageDataLayout{
+				Offset:       alloc.Offset,
+				BytesPerRow:  alignedBytesPerRow,
+				RowsPerImage: rowsPerImage,
+			},
+			TextureBase: *dst,
+			Size:        *size,
+		}}
+		enc.CopyBufferToTexture(alloc.Buffer, dst.Texture, texCopy[:])
+	}
 
 	// Track destination texture. AddPendingRef prevents premature Destroy (BUG-DX12-006).
 	// Staging buffer is managed by the belt (not tracked individually).
@@ -411,6 +432,82 @@ func (pw *Writes) WriteTexture(
 	pw.dstTextures[dst.Texture] = owners
 
 	return nil
+}
+
+// textureBand is the part of a texture write that one staging buffer holds.
+type textureBand struct {
+	buffer hal.Buffer
+	region [1]hal.BufferTextureCopy
+}
+
+// stageTextureBands stages a texture write that is larger than the belt's
+// MaxStagingBufferSize. Each band holds as many whole images (array layers or
+// depth slices) as fit in one staging buffer, or as many block rows of one
+// image when an image does not fit. Must be called with pw.mu held.
+func (pw *Writes) stageTextureBands(
+	dst *hal.ImageCopyTexture,
+	data []byte,
+	layout *hal.ImageDataLayout,
+	size *hal.Extent3D,
+	bytesPerRow, alignedBytesPerRow, blockHeight uint32,
+) ([]textureBand, error) {
+	copyRows := (size.Height + blockHeight - 1) / blockHeight
+	rowsPerImage := layout.RowsPerImage
+	if rowsPerImage == 0 {
+		rowsPerImage = copyRows
+	}
+	images := max(size.DepthOrArrayLayers, 1)
+
+	maxRows := pw.belt.MaxStagingBufferSize / uint64(alignedBytesPerRow)
+	if maxRows == 0 {
+		return nil, fmt.Errorf("row of %d bytes exceeds the maximum staging buffer size %d", alignedBytesPerRow, pw.belt.MaxStagingBufferSize)
+	}
+	bandImages, bandRows := uint32(1), copyRows
+	if maxRows >= uint64(rowsPerImage) {
+		bandImages = uint32(min(maxRows/uint64(rowsPerImage), uint64(images))) //nolint:gosec // at most images
+	} else {
+		bandRows = uint32(min(maxRows, uint64(copyRows))) //nolint:gosec // at most copyRows
+	}
+
+	bands := []textureBand{}
+	for image := uint32(0); image < images; image += bandImages {
+		depth := min(bandImages, images-image)
+		for row := uint32(0); row < copyRows; row += bandRows {
+			rows := min(bandRows, copyRows-row)
+			bandRowsPerImage := rows
+			if depth > 1 {
+				bandRowsPerImage = rowsPerImage
+			}
+			srcOffset := layout.Offset + (uint64(image)*uint64(rowsPerImage)+uint64(row))*uint64(bytesPerRow)
+			stagingSize := uint64(alignedBytesPerRow) * uint64(bandRowsPerImage) * uint64(depth)
+			stagingData := alignTextureDataInto(&pw.alignBuf, data, srcOffset, bytesPerRow, alignedBytesPerRow, bandRowsPerImage, depth, stagingSize)
+			alloc, err := pw.belt.AllocateAligned(stagingSize, pw.textureOffsetAlignment, stagingData)
+			if err != nil {
+				return nil, err
+			}
+
+			base := *dst
+			base.Origin.Y += row * blockHeight
+			base.Origin.Z += image
+			bands = append(bands, textureBand{
+				buffer: alloc.Buffer,
+				region: [1]hal.BufferTextureCopy{{
+					BufferLayout: hal.ImageDataLayout{
+						Offset:       alloc.Offset,
+						BytesPerRow:  alignedBytesPerRow,
+						RowsPerImage: bandRowsPerImage,
+					},
+					TextureBase: base,
+					Size: hal.Extent3D{
+						Width:              size.Width,
+						Height:             min(rows*blockHeight, size.Height-row*blockHeight),
+						DepthOrArrayLayers: depth,
+					},
+				}},
+			})
+		}
+	}
+	return bands, nil
 }
 
 func containsTextureOwner(owners []*resource.Texture, target *resource.Texture) bool {
