@@ -34,6 +34,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BuildAccelerationStructures` rejects a TLAS instance whose BLAS has device address 0 with a clear error (on
   Metal, a zero `gpuResourceID`) rather than handing it to the driver.
 
+- **Core: `Queue.WriteTexture` writes larger than one staging buffer no longer corrupt the texture or the next
+  buffer write** (#534, by @RaahilRussell). A write whose staged size exceeded `MaxStagingBufferSize` (64 MiB by
+  default) was staged in several buffers but recorded one copy from the first, so the copy read past the end of
+  that buffer for the remaining rows, and the leftover staging chunk list was then taken by the next
+  `Queue.WriteBuffer`, which copied the texture's chunks into its destination and crashed in `vkCmdCopyBuffer`
+  once they had been destroyed (#528). Such a write is now split into bands — whole images when they fit, block
+  rows of one image otherwise — each with its own staging buffer and copy; a single aligned row larger than a
+  staging buffer returns an error instead of copying short.
+
 ## [0.35.15] - 2026-12-20
 
 ### Changed
