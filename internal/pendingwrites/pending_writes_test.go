@@ -4,6 +4,7 @@ package pendingwrites
 
 import (
 	"bytes"
+	"encoding/binary"
 	"strings"
 	"testing"
 	"unsafe"
@@ -166,6 +167,8 @@ type testCommandEncoder struct {
 	events []string
 	// textureCopies are the regions of the buffer-to-texture copies.
 	textureCopies []hal.BufferTextureCopy
+	// textureSources are the staging buffers those copies read, one per region.
+	textureSources []hal.Buffer
 }
 
 func (e *testCommandEncoder) BeginEncoding(string) error { return nil }
@@ -198,8 +201,11 @@ func (e *testCommandEncoder) CopyBufferToBuffer(_, _ hal.Buffer, _ []hal.BufferC
 	e.events = append(e.events, "copy")
 }
 
-func (e *testCommandEncoder) CopyBufferToTexture(_ hal.Buffer, _ hal.Texture, regions []hal.BufferTextureCopy) {
+func (e *testCommandEncoder) CopyBufferToTexture(src hal.Buffer, _ hal.Texture, regions []hal.BufferTextureCopy) {
 	e.textureCopies = append(e.textureCopies, regions...)
+	for range regions {
+		e.textureSources = append(e.textureSources, src)
+	}
 	e.events = append(e.events, "copy")
 }
 
@@ -1519,6 +1525,107 @@ func TestPendingWrites_WriteTextureStagingAtRowAlignment(t *testing.T) {
 	}
 	if got := dev.encoder.textureCopies[0].BufferLayout.Offset; got != 256 {
 		t.Errorf("texture staged at %d, want 256", got)
+	}
+}
+
+// TestPendingWrites_WriteTextureSplitsAtMaxStagingSize writes textures larger
+// than one staging buffer. Every row must reach the texture exactly once from
+// the right source bytes, and the split must not leak into the next buffer
+// write.
+func TestPendingWrites_WriteTextureSplitsAtMaxStagingSize(t *testing.T) {
+	const maxStaging = 1 << 20
+	for _, tt := range []struct {
+		name         string
+		format       gputypes.TextureFormat
+		origin       hal.Origin3D
+		size         hal.Extent3D
+		bytesPerRow  uint32
+		rowsPerImage uint32
+		blockHeight  uint32
+		wantCopies   int
+	}{
+		{"rows", gputypes.TextureFormatRGBA8Unorm, hal.Origin3D{X: 3, Y: 5}, hal.Extent3D{Width: 1024, Height: 600, DepthOrArrayLayers: 1}, 4096, 600, 1, 3},
+		{"padded rows", gputypes.TextureFormatRGBA8Unorm, hal.Origin3D{}, hal.Extent3D{Width: 1000, Height: 600, DepthOrArrayLayers: 1}, 4000, 600, 1, 3},
+		{"rows of each layer", gputypes.TextureFormatRGBA8Unorm, hal.Origin3D{Z: 1}, hal.Extent3D{Width: 1024, Height: 300, DepthOrArrayLayers: 2}, 4096, 310, 1, 4},
+		{"whole layers", gputypes.TextureFormatRGBA8Unorm, hal.Origin3D{Z: 2}, hal.Extent3D{Width: 1024, Height: 100, DepthOrArrayLayers: 5}, 4096, 110, 1, 3},
+		{"compressed", gputypes.TextureFormatBC1RGBAUnorm, hal.Origin3D{Y: 4}, hal.Extent3D{Width: 2048, Height: 1200, DepthOrArrayLayers: 1}, 4096, 0, 4, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dev := &mockStagingSizeDevice{maxStaging: maxStaging}
+			pool := &testEncoderPool{device: &dev.testDevice}
+			t.Cleanup(func() { pool.destroy() })
+			pw := New(dev, &mockBatchingQueue{}, pool, nil, hal.Alignments{})
+			defer pw.Destroy()
+
+			blockRows := (tt.size.Height + tt.blockHeight - 1) / tt.blockHeight
+			rowsPerImage := tt.rowsPerImage
+			if rowsPerImage == 0 {
+				rowsPerImage = blockRows
+			}
+			// Every row starts with its row number. The data ends with the last
+			// row of the last layer, as WebGPU allows, and starts at an offset.
+			const offset = 16
+			rows := rowsPerImage*(tt.size.DepthOrArrayLayers-1) + blockRows
+			data := make([]byte, offset+rows*tt.bytesPerRow)
+			for row := range rows {
+				binary.LittleEndian.PutUint32(data[offset+row*tt.bytesPerRow:], row+1)
+			}
+
+			halTexture := &testTexture{}
+			owner := resource.NewTexture(halTexture, &testDeviceView{}, tt.format, nil, nil)
+			dst := &hal.ImageCopyTexture{Texture: halTexture, Origin: tt.origin}
+			layout := &hal.ImageDataLayout{Offset: offset, BytesPerRow: tt.bytesPerRow, RowsPerImage: tt.rowsPerImage}
+			if err := pw.WriteTexture(owner, dst, data, layout, &tt.size); err != nil {
+				t.Fatalf("WriteTexture: %v", err)
+			}
+
+			copies := dev.encoder.textureCopies
+			if len(copies) != tt.wantCopies {
+				t.Errorf("got %d texture copies, want %d", len(copies), tt.wantCopies)
+			}
+			got := map[[2]uint32]uint32{} // {layer, block row} -> row number
+			for i, c := range copies {
+				stagingBytes := dev.encoder.textureSources[i].(*testBuffer).data
+				if len(stagingBytes) > maxStaging {
+					t.Errorf("copy %d: staging buffer of %d bytes, max %d", i, len(stagingBytes), maxStaging)
+				}
+				if c.TextureBase.Origin.X != tt.origin.X || c.Size.Width != tt.size.Width {
+					t.Errorf("copy %d: x %d width %d", i, c.TextureBase.Origin.X, c.Size.Width)
+				}
+				copyRows := (c.Size.Height + tt.blockHeight - 1) / tt.blockHeight
+				for z := range c.Size.DepthOrArrayLayers {
+					for r := range copyRows {
+						at := c.BufferLayout.Offset + uint64(z*c.BufferLayout.RowsPerImage+r)*uint64(c.BufferLayout.BytesPerRow)
+						if at+4 > uint64(len(stagingBytes)) {
+							t.Fatalf("copy %d reads row %d at %d, past its %d byte staging buffer", i, r, at, len(stagingBytes))
+						}
+						key := [2]uint32{c.TextureBase.Origin.Z - tt.origin.Z + z, (c.TextureBase.Origin.Y-tt.origin.Y)/tt.blockHeight + r}
+						if _, dup := got[key]; dup {
+							t.Fatalf("layer %d row %d copied twice", key[0], key[1])
+						}
+						got[key] = binary.LittleEndian.Uint32(stagingBytes[at:])
+					}
+				}
+			}
+			for z := range tt.size.DepthOrArrayLayers {
+				for r := range blockRows {
+					if want := z*rowsPerImage + r + 1; got[[2]uint32{z, r}] != want {
+						t.Fatalf("layer %d row %d holds source row %d, want %d", z, r, got[[2]uint32{z, r}], want)
+					}
+				}
+			}
+			if want := int(blockRows * tt.size.DepthOrArrayLayers); len(got) != want {
+				t.Errorf("copied %d rows, want %d", len(got), want)
+			}
+
+			dev.encoder.events = nil
+			if err := pw.WriteBuffer(nil, &testBuffer{}, track.InvalidTrackerIndex, 0, make([]byte, 24)); err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(strings.Join(dev.encoder.events, " "), "copy"); n != 1 {
+				t.Errorf("the next buffer write recorded %d copies, want 1", n)
+			}
+		})
 	}
 }
 
