@@ -1585,9 +1585,9 @@ func TestPendingWrites_WriteTextureSplitsAtMaxStagingSize(t *testing.T) {
 			}
 			got := map[[2]uint32]uint32{} // {layer, block row} -> row number
 			for i, c := range copies {
-				staging := dev.encoder.textureSources[i].(*testBuffer).data
-				if len(staging) > maxStaging {
-					t.Errorf("copy %d: staging buffer of %d bytes, max %d", i, len(staging), maxStaging)
+				stagingBytes := dev.encoder.textureSources[i].(*testBuffer).data
+				if len(stagingBytes) > maxStaging {
+					t.Errorf("copy %d: staging buffer of %d bytes, max %d", i, len(stagingBytes), maxStaging)
 				}
 				if c.TextureBase.Origin.X != tt.origin.X || c.Size.Width != tt.size.Width {
 					t.Errorf("copy %d: x %d width %d", i, c.TextureBase.Origin.X, c.Size.Width)
@@ -1596,14 +1596,14 @@ func TestPendingWrites_WriteTextureSplitsAtMaxStagingSize(t *testing.T) {
 				for z := range c.Size.DepthOrArrayLayers {
 					for r := range copyRows {
 						at := c.BufferLayout.Offset + uint64(z*c.BufferLayout.RowsPerImage+r)*uint64(c.BufferLayout.BytesPerRow)
-						if at+4 > uint64(len(staging)) {
-							t.Fatalf("copy %d reads row %d at %d, past its %d byte staging buffer", i, r, at, len(staging))
+						if at+4 > uint64(len(stagingBytes)) {
+							t.Fatalf("copy %d reads row %d at %d, past its %d byte staging buffer", i, r, at, len(stagingBytes))
 						}
 						key := [2]uint32{c.TextureBase.Origin.Z - tt.origin.Z + z, (c.TextureBase.Origin.Y-tt.origin.Y)/tt.blockHeight + r}
 						if _, dup := got[key]; dup {
 							t.Fatalf("layer %d row %d copied twice", key[0], key[1])
 						}
-						got[key] = binary.LittleEndian.Uint32(staging[at:])
+						got[key] = binary.LittleEndian.Uint32(stagingBytes[at:])
 					}
 				}
 			}

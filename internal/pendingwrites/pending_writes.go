@@ -357,13 +357,7 @@ func (pw *Writes) WriteTexture(
 	var bands []textureBand
 	var err error
 	if stagingSize > pw.belt.MaxStagingBufferSize {
-		blockHeight := uint32(1)
-		if owner != nil {
-			if _, h := owner.Format().BlockDimensions(); h > 0 {
-				blockHeight = h
-			}
-		}
-		bands, err = pw.stageTextureBands(dst, data, layout, size, bytesPerRow, alignedBytesPerRow, blockHeight)
+		bands, err = pw.stageTextureBands(dst, data, layout, size, bytesPerRow, alignedBytesPerRow, textureBlockHeight(owner))
 	} else {
 		// CPU copy with row pitch alignment. Returns data directly when no padding needed,
 		// otherwise writes into pw.alignBuf (grown on demand, never shrunk, reused each call).
@@ -432,6 +426,18 @@ func (pw *Writes) WriteTexture(
 	pw.dstTextures[dst.Texture] = owners
 
 	return nil
+}
+
+// textureBlockHeight returns the block height in texels of owner's format, or
+// 1 when owner is nil or the format is not block compressed.
+func textureBlockHeight(owner *resource.Texture) uint32 {
+	if owner == nil {
+		return 1
+	}
+	if _, h := owner.Format().BlockDimensions(); h > 0 {
+		return h
+	}
+	return 1
 }
 
 // textureBand is the part of a texture write that one staging buffer holds.
