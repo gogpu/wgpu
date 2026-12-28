@@ -5,6 +5,7 @@ package device
 import (
 	"context"
 	"errors"
+	"image"
 	"log/slog"
 	"reflect"
 	"runtime"
@@ -124,6 +125,14 @@ func (d *teardownHALDevice) eventList() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.events...)
+}
+
+func (d *teardownHALDevice) eventsSince(start int) []string {
+	events := d.eventList()
+	if start >= len(events) {
+		return nil
+	}
+	return events[start:]
 }
 
 func (d *teardownHALDevice) destroyedStatus() bool {
@@ -258,10 +267,20 @@ func newTeardownTestDevice(t *testing.T, halDev hal.Device, features gputypes.Fe
 		},
 	}
 	coreDevice := core.NewDevice(halDev, adapter, features, limits, "teardown-test")
-	q := queue.New(&testHALQueue{}, nil)
+	q := queue.New(&tdPresentQueue{}, nil)
 	d := New(coreDevice, q, nil)
 	q.SetDevice(d)
 	return d
+}
+
+// tdPresentQueue is testHALQueue with a no-op Present, for surface tests that
+// present an acquired surface texture through the device queue seam.
+type tdPresentQueue struct {
+	testHALQueue
+}
+
+func (*tdPresentQueue) Present(hal.Surface, hal.SurfaceTexture, []image.Rectangle) error {
+	return nil
 }
 
 const teardownWGSL = `
@@ -604,6 +623,291 @@ func TestGCCleanupAfterSweepIsNoop(t *testing.T) {
 	if halDev.postDestroy {
 		t.Fatal("GC cleanup after sweep reached the destroyed HAL device")
 	}
+}
+
+func waitForHALEvent(t *testing.T, halDev *teardownHALDevice, want string, each func() error) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if each != nil {
+			if err := each(); err != nil {
+				t.Fatalf("during GC wait for %s: %v", want, err)
+			}
+		}
+		for _, e := range halDev.eventList() {
+			if e == want {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("GC cleanup never produced HAL event %q; events = %v", want, halDev.eventList())
+}
+
+// TestGCCleanupDestroysBindGroupBeforeSweep is the positive execution control
+// for the BindGroup wrapper-independent destroyer: the wrapper must become
+// unreachable and its AddCleanup must destroy the HAL bind group before any
+// device release, which fails if the registry retains the wrapper.
+func TestGCCleanupDestroysBindGroupBeforeSweep(t *testing.T) {
+	halDev := &teardownHALDevice{}
+	d := newTeardownTestDevice(t, halDev, 0)
+	t.Cleanup(d.Release)
+	layout, err := d.CreateBindGroupLayout(&hal.BindGroupLayoutDescriptor{Label: "gc-bg-bgl"})
+	if err != nil {
+		t.Fatalf("CreateBindGroupLayout: %v", err)
+	}
+	t.Cleanup(layout.Release)
+	func() {
+		if _, err := d.CreateBindGroup(&BindGroupDescriptor{Label: "gc-bindgroup", Layout: layout}); err != nil {
+			t.Fatalf("CreateBindGroup: %v", err)
+		}
+	}()
+	waitForHALEvent(t, halDev, "destroy-bindgroup:gc-bindgroup", d.WaitIdle)
+	if halDev.destroyedStatus() {
+		t.Fatal("device was destroyed before the GC cleanup path completed")
+	}
+}
+
+// TestGCCleanupDestroysRayTracingStructuresBeforeSweep is the positive
+// execution control for Blas and Tlas: each wrapper must be collectible and
+// its AddCleanup must destroy the HAL acceleration structure before any device
+// release.
+func TestGCCleanupDestroysRayTracingStructuresBeforeSweep(t *testing.T) {
+	var features gputypes.Features
+	features.Insert(gputypes.FeatureRayQuery)
+
+	t.Run("Blas", func(t *testing.T) {
+		halDev := &teardownHALDevice{}
+		d := newTeardownTestDevice(t, halDev, features)
+		t.Cleanup(d.Release)
+		func() {
+			if _, err := d.CreateBlas(&gputypes.CreateBlasDescriptor{Label: "gc-blas"}, gputypes.BlasGeometrySizeDescriptors{}); err != nil {
+				t.Fatalf("CreateBlas: %v", err)
+			}
+		}()
+		waitForHALEvent(t, halDev, "destroy-accelerationstructure:gc-blas", nil)
+		if halDev.destroyedStatus() {
+			t.Fatal("device was destroyed before the Blas GC cleanup completed")
+		}
+	})
+	t.Run("Tlas", func(t *testing.T) {
+		halDev := &teardownHALDevice{}
+		d := newTeardownTestDevice(t, halDev, features)
+		t.Cleanup(d.Release)
+		func() {
+			if _, err := d.CreateTlas(&gputypes.CreateTlasDescriptor{Label: "gc-tlas", MaxInstances: 1}); err != nil {
+				t.Fatalf("CreateTlas: %v", err)
+			}
+		}()
+		waitForHALEvent(t, halDev, "destroy-accelerationstructure:gc-tlas", nil)
+		waitForHALEvent(t, halDev, "destroy-buffer:(wgpu-core) instances_buffer", nil)
+		if halDev.destroyedStatus() {
+			t.Fatal("device was destroyed before the Tlas GC cleanup completed")
+		}
+	})
+}
+
+// rejectCreateDuringRelease pauses a creation before registration, starts
+// Device.Release, and returns the creation error after the rejected cleanup
+// and release complete.
+func rejectCreateDuringRelease(t *testing.T, d *Device, create func() error) error {
+	t.Helper()
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	testHookBeforeCommitChild = func() {
+		close(entered)
+		<-unblock
+	}
+	t.Cleanup(func() { testHookBeforeCommitChild = nil })
+	resultCh := make(chan error, 1)
+	go func() { resultCh <- create() }()
+	<-entered
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		d.Release()
+	}()
+	waitUntilInvalid(t, d.core)
+	close(unblock)
+	err := <-resultCh
+	<-released
+	if !errors.Is(err, core.ErrReleased) {
+		t.Fatalf("rejected creation error = %v, want core.ErrReleased", err)
+	}
+	return err
+}
+
+func TestRejectedBufferCreationSettlesCleanup(t *testing.T) {
+	halDev := &teardownHALDevice{}
+	d := newTeardownTestDevice(t, halDev, 0)
+	t.Cleanup(d.Release)
+	rejectCreateDuringRelease(t, d, func() error {
+		_, err := d.CreateBuffer(&hal.BufferDescriptor{
+			Label: "rejected-buffer", Size: 16,
+			Usage: gputypes.BufferUsageUniform | gputypes.BufferUsageCopyDst,
+		})
+		return err
+	})
+	want := []string{"destroy-buffer:rejected-buffer", "destroy-device"}
+	if got := halDev.eventList(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("HAL events = %v, want %v", got, want)
+	}
+	if d.core.ReleaseSurvivors() != nil {
+		t.Fatalf("rejected buffer was registered as a survivor: %+v", d.core.ReleaseSurvivors())
+	}
+
+	capture := &teardownLogCapture{}
+	prev := hal.Logger()
+	hal.SetLogger(slog.New(capture))
+	t.Cleanup(func() { hal.SetLogger(prev) })
+	for i := 0; i < 10; i++ {
+		runtime.GC()
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, r := range capture.snapshot() {
+		if strings.Contains(r.text, "Buffer released by GC") {
+			t.Fatalf("rejected buffer's GC cleanup was not settled: %s", r.text)
+		}
+	}
+}
+
+func TestRejectedBindGroupCreationSettlesCleanupAndDropsHeldRefs(t *testing.T) {
+	halDev := &teardownHALDevice{}
+	d := newTeardownTestDevice(t, halDev, 0)
+	t.Cleanup(d.Release)
+	layout, err := d.CreateBindGroupLayout(&hal.BindGroupLayoutDescriptor{
+		Label: "rejected-bg-layout",
+		Entries: []gputypes.BindGroupLayoutEntry{{
+			Binding: 0, Visibility: gputypes.ShaderStageFragment,
+			Texture: &gputypes.TextureBindingLayout{
+				SampleType: gputypes.TextureSampleTypeFloat, ViewDimension: gputypes.TextureViewDimension2D,
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateBindGroupLayout: %v", err)
+	}
+	tex, err := d.CreateTexture(&hal.TextureDescriptor{
+		Label:         "rejected-bg-texture",
+		Size:          hal.Extent3D{Width: 1, Height: 1, DepthOrArrayLayers: 1},
+		MipLevelCount: 1, SampleCount: 1,
+		Dimension: gputypes.TextureDimension2D,
+		Format:    gputypes.TextureFormatRGBA8Unorm,
+		Usage:     gputypes.TextureUsageTextureBinding | gputypes.TextureUsageCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateTexture: %v", err)
+	}
+	view, err := d.CreateTextureView(tex, &hal.TextureViewDescriptor{Label: "rejected-bg-view"})
+	if err != nil {
+		t.Fatalf("CreateTextureView: %v", err)
+	}
+	if view.Ref() == nil {
+		t.Fatal("device texture view has no ResourceRef")
+	}
+	if got := view.Ref().RefCount(); got != 1 {
+		t.Fatalf("view RefCount before bind group creation = %d, want 1", got)
+	}
+
+	rejectCreateDuringRelease(t, d, func() error {
+		_, err := d.CreateBindGroup(&BindGroupDescriptor{
+			Label: "rejected-bg", Layout: layout,
+			Entries: []BindGroupEntry{{Binding: 0, TextureView: view}},
+		})
+		return err
+	})
+
+	if got := view.Ref().RefCount(); got != 1 {
+		t.Fatalf("view RefCount after rejected bind group = %d, want 1 (held ref not dropped)", got)
+	}
+	want := []string{
+		"destroy-bindgroup:rejected-bg",
+		"destroy-bindgrouplayout:rejected-bg-layout",
+		"destroy-textureview:rejected-bg-view",
+		"destroy-texture:rejected-bg-texture",
+		"destroy-device",
+	}
+	if got := halDev.eventList(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("HAL events = %v, want %v", got, want)
+	}
+
+	capture := &teardownLogCapture{}
+	prev := hal.Logger()
+	hal.SetLogger(slog.New(capture))
+	t.Cleanup(func() { hal.SetLogger(prev) })
+	for i := 0; i < 10; i++ {
+		runtime.GC()
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, r := range capture.snapshot() {
+		if strings.Contains(r.text, "BindGroup released by GC") {
+			t.Fatalf("rejected bind group's GC cleanup was not settled: %s", r.text)
+		}
+	}
+}
+
+func TestRejectedRayTracingCreationSettlesCleanup(t *testing.T) {
+	var features gputypes.Features
+	features.Insert(gputypes.FeatureRayQuery)
+
+	t.Run("Blas", func(t *testing.T) {
+		halDev := &teardownHALDevice{}
+		d := newTeardownTestDevice(t, halDev, features)
+		t.Cleanup(d.Release)
+		rejectCreateDuringRelease(t, d, func() error {
+			_, err := d.CreateBlas(&gputypes.CreateBlasDescriptor{Label: "rejected-blas"}, gputypes.BlasGeometrySizeDescriptors{})
+			return err
+		})
+		want := []string{"destroy-accelerationstructure:rejected-blas", "destroy-device"}
+		if got := halDev.eventList(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("HAL events = %v, want %v", got, want)
+		}
+		capture := &teardownLogCapture{}
+		prev := hal.Logger()
+		hal.SetLogger(slog.New(capture))
+		t.Cleanup(func() { hal.SetLogger(prev) })
+		for i := 0; i < 10; i++ {
+			runtime.GC()
+			time.Sleep(5 * time.Millisecond)
+		}
+		for _, r := range capture.snapshot() {
+			if strings.Contains(r.text, "Blas released by GC") {
+				t.Fatalf("rejected BLAS GC cleanup was not settled: %s", r.text)
+			}
+		}
+	})
+
+	t.Run("Tlas", func(t *testing.T) {
+		halDev := &teardownHALDevice{}
+		d := newTeardownTestDevice(t, halDev, features)
+		t.Cleanup(d.Release)
+		rejectCreateDuringRelease(t, d, func() error {
+			_, err := d.CreateTlas(&gputypes.CreateTlasDescriptor{Label: "rejected-tlas", MaxInstances: 1})
+			return err
+		})
+		want := []string{
+			"destroy-accelerationstructure:rejected-tlas",
+			"destroy-buffer:(wgpu-core) instances_buffer",
+			"destroy-device",
+		}
+		if got := halDev.eventList(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("HAL events = %v, want %v", got, want)
+		}
+		capture := &teardownLogCapture{}
+		prev := hal.Logger()
+		hal.SetLogger(slog.New(capture))
+		t.Cleanup(func() { hal.SetLogger(prev) })
+		for i := 0; i < 10; i++ {
+			runtime.GC()
+			time.Sleep(5 * time.Millisecond)
+		}
+		for _, r := range capture.snapshot() {
+			if strings.Contains(r.text, "Tlas released by GC") {
+				t.Fatalf("rejected TLAS GC cleanup was not settled: %s", r.text)
+			}
+		}
+	})
 }
 
 // teardownLogCapture records slog records in memory (level and rendered text).
@@ -1085,6 +1389,63 @@ func TestReleaseAbortsPendingMapAndWakesWaiter(t *testing.T) {
 	}
 }
 
+// TestMapAsyncRacingReleaseDoesNotRegisterAfterAbort pauses MapAsync between
+// BeginMap and RegisterPendingMap, completes Device.Release in that window,
+// and proves the destroyed buffer is not appended to the already-aborted
+// pending-map tracker.
+func TestMapAsyncRacingReleaseDoesNotRegisterAfterAbort(t *testing.T) {
+	halDev := &teardownHALDevice{}
+	d := newTeardownTestDevice(t, halDev, 0)
+	buf, err := d.CreateBuffer(&hal.BufferDescriptor{
+		Label: "map-race-buffer", Size: 64,
+		Usage: gputypes.BufferUsageMapRead | gputypes.BufferUsageCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateBuffer: %v", err)
+	}
+
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	resource.SetTestHookAfterBeginMap(func() {
+		close(entered)
+		<-unblock
+	})
+	t.Cleanup(func() { resource.SetTestHookAfterBeginMap(nil) })
+
+	type mapResult struct {
+		pending *resource.MapPending
+		err     error
+	}
+	resultCh := make(chan mapResult, 1)
+	go func() {
+		pending, mapErr := buf.MapAsync(resource.MapModeRead, 0, 64)
+		resultCh <- mapResult{pending: pending, err: mapErr}
+	}()
+	<-entered
+
+	d.Release()
+	close(unblock)
+	res := <-resultCh
+	if res.err != nil {
+		t.Fatalf("MapAsync after Device.Release: %v", res.err)
+	}
+	if res.pending == nil {
+		t.Fatal("MapAsync returned nil pending handle")
+	}
+	ready, werr := res.pending.Status()
+	if !ready || !errors.Is(werr, resource.ErrBufferDestroyed) {
+		t.Fatalf("MapAsync status after Device.Release = (ready=%v, err=%v), want ErrBufferDestroyed", ready, werr)
+	}
+	res.pending.Release()
+
+	if d.core.HasPendingMaps() {
+		t.Fatal("MapAsync appended a destroyed buffer after the final pending-map abort")
+	}
+	if halDev.postDestroy {
+		t.Fatalf("HAL destroy ran after device destroy: %v", halDev.eventList())
+	}
+}
+
 // tdSurfaceTexture is the acquired surface image double.
 type tdSurfaceTexture struct{}
 
@@ -1102,9 +1463,12 @@ type tdHALSurface struct {
 
 func (s *tdHALSurface) Destroy() { s.dev.record("destroy-surface") }
 func (s *tdHALSurface) Configure(hal.Device, *hal.SurfaceConfiguration) error {
+	s.dev.record("surface-configure")
 	return nil
 }
-func (s *tdHALSurface) Unconfigure(hal.Device) {}
+func (s *tdHALSurface) Unconfigure(hal.Device) {
+	s.dev.record("surface-unconfigure")
+}
 func (s *tdHALSurface) AcquireTexture(hal.Fence) (*hal.AcquiredSurfaceTexture, error) {
 	return &hal.AcquiredSurfaceTexture{Texture: tdSurfaceTexture{}}, nil
 }
@@ -1202,6 +1566,178 @@ func TestReleaseSweepsSurfaceTextureViewBeforeDeviceDestroy(t *testing.T) {
 	view.Release()
 	if got := halDev.eventList(); !reflect.DeepEqual(got, events) {
 		t.Fatalf("late surface view Release changed events: %v", got)
+	}
+}
+
+func newTDSurface(t *testing.T, d *Device, halDev *teardownHALDevice) *surface.Surface {
+	t.Helper()
+	backend := d.core.Backend()
+	if backend == gputypes.BackendEmpty {
+		t.Fatal("test device has no backend")
+	}
+	halSurf := &tdHALSurface{dev: halDev}
+	s := surface.New(surface.Init{
+		Core:           core.NewSurface(halSurf, "surface"),
+		Backend:        backend,
+		HALSurfaces:    map[gputypes.Backend]hal.Surface{backend: halSurf},
+		SurfaceCreated: true,
+	})
+	cfg := &surface.SurfaceConfiguration{
+		Width: 4, Height: 4,
+		Format:      gputypes.TextureFormatRGBA8Unorm,
+		Usage:       gputypes.TextureUsageRenderAttachment,
+		PresentMode: gputypes.PresentModeFifo,
+		AlphaMode:   gputypes.CompositeAlphaModeAuto,
+	}
+	if err := s.Configure(tdSurfaceHost{d: d}, cfg, true, nil); err != nil {
+		t.Fatalf("surface Configure: %v", err)
+	}
+	return s
+}
+
+// TestSurfaceTeardownSweepsViewsBeforeSwapchain pins the explicit surface
+// lifecycle order: every registered view of the old swapchain must be
+// HAL-destroyed before raw Unconfigure, raw reconfigure (old swapchain
+// replacement) or raw Destroy runs, whether the view is still alive after
+// acquire/present/discard or was already released into the deferred queue.
+func TestSurfaceTeardownSweepsViewsBeforeSwapchain(t *testing.T) {
+	type viewState struct {
+		name string
+		// act transitions the acquired surface texture while keeping the view
+		// alive, or releases the view, before the surface operation.
+		act func(t *testing.T, s *surface.Surface, st *surface.SurfaceTexture, view *resource.TextureView)
+	}
+	states := []viewState{
+		{"acquired", func(*testing.T, *surface.Surface, *surface.SurfaceTexture, *resource.TextureView) {}},
+		{"discarded", func(_ *testing.T, s *surface.Surface, _ *surface.SurfaceTexture, _ *resource.TextureView) {
+			s.DiscardTexture()
+		}},
+		{"presented", func(t *testing.T, s *surface.Surface, st *surface.SurfaceTexture, _ *resource.TextureView) {
+			if err := s.Present(st); err != nil {
+				t.Fatalf("Present: %v", err)
+			}
+		}},
+		{"released-after-discard", func(_ *testing.T, s *surface.Surface, _ *surface.SurfaceTexture, view *resource.TextureView) {
+			s.DiscardTexture()
+			view.Release()
+		}},
+		{"released-after-present", func(t *testing.T, s *surface.Surface, st *surface.SurfaceTexture, view *resource.TextureView) {
+			if err := s.Present(st); err != nil {
+				t.Fatalf("Present: %v", err)
+			}
+			view.Release()
+		}},
+	}
+	type surfaceOp struct {
+		name     string
+		boundary []string
+		run      func(t *testing.T, d *Device, s *surface.Surface)
+	}
+	ops := []surfaceOp{
+		{
+			name:     "Unconfigure",
+			boundary: []string{"surface-unconfigure"},
+			run: func(_ *testing.T, _ *Device, s *surface.Surface) {
+				s.Unconfigure()
+			},
+		},
+		{
+			name:     "Reconfigure",
+			boundary: []string{"surface-configure"},
+			run: func(t *testing.T, d *Device, s *surface.Surface) {
+				cfg := &surface.SurfaceConfiguration{
+					Width: 8, Height: 8,
+					Format:      gputypes.TextureFormatRGBA8Unorm,
+					Usage:       gputypes.TextureUsageRenderAttachment,
+					PresentMode: gputypes.PresentModeFifo,
+					AlphaMode:   gputypes.CompositeAlphaModeAuto,
+				}
+				if err := s.Configure(tdSurfaceHost{d: d}, cfg, true, nil); err != nil {
+					t.Fatalf("reconfigure: %v", err)
+				}
+			},
+		},
+		{
+			name:     "Release",
+			boundary: []string{"surface-unconfigure", "destroy-surface"},
+			run: func(_ *testing.T, _ *Device, s *surface.Surface) {
+				s.Release()
+			},
+		},
+	}
+
+	for _, op := range ops {
+		for _, state := range states {
+			if op.name == "Reconfigure" && state.name == "acquired" {
+				// Reconfigure while acquired is rejected before touching the
+				// old swapchain; covered by the lease test.
+				continue
+			}
+			t.Run(op.name+"/"+state.name, func(t *testing.T) {
+				halDev := &teardownHALDevice{}
+				d := newTeardownTestDevice(t, halDev, 0)
+				s := newTDSurface(t, d, halDev)
+				st, _, err := s.GetCurrentTexture()
+				if err != nil {
+					t.Fatalf("GetCurrentTexture: %v", err)
+				}
+				const label = "surface-view"
+				view, err := st.CreateView(&surface.TextureViewDescriptor{Label: label})
+				if err != nil {
+					t.Fatalf("SurfaceTexture.CreateView: %v", err)
+				}
+				state.act(t, s, &st, view)
+
+				start := len(halDev.eventList())
+				op.run(t, d, s)
+				events := halDev.eventsSince(start)
+				viewEvent := "destroy-textureview:" + label
+				viewIdx := -1
+				for i, e := range events {
+					if e == viewEvent {
+						if viewIdx >= 0 {
+							t.Fatalf("HAL events = %v: view destroyed twice", events)
+						}
+						viewIdx = i
+					}
+				}
+				if viewIdx < 0 {
+					t.Fatalf("HAL events after %s = %v: missing %s", op.name, events, viewEvent)
+				}
+				for _, want := range op.boundary {
+					idx := -1
+					for i, e := range events {
+						if e == want {
+							idx = i
+							break
+						}
+					}
+					if idx < 0 {
+						t.Fatalf("HAL events after %s = %v: missing %s", op.name, events, want)
+					}
+					if viewIdx > idx {
+						t.Fatalf("HAL events after %s = %v: %s (index %d) destroyed the swapchain before %s (index %d)",
+							op.name, events, want, idx, viewEvent, viewIdx)
+					}
+				}
+
+				// A late view Release is a no-op: the surface sweep settled it.
+				view.Release()
+				if err := d.WaitIdle(); err != nil {
+					t.Fatalf("WaitIdle: %v", err)
+				}
+				if got := halDev.eventsSince(start); !reflect.DeepEqual(got, events) {
+					t.Fatalf("late view Release changed HAL events: %v -> %v", events, got)
+				}
+				if op.name != "Release" {
+					s.Release()
+				}
+				d.Release()
+				if halDev.postDestroy {
+					t.Fatalf("a HAL child destroy ran after device destroy: %v", halDev.eventList())
+				}
+			})
+		}
 	}
 }
 

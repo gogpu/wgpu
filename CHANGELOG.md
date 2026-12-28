@@ -62,9 +62,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   render/compute pipelines, query sets, fences and ray-query acceleration structures — and `Release` destroys the
   ones the application left alive in dependency order while the backend device is still alive. Each child is
   destroyed exactly once: a later child `Release` or GC cleanup is a no-op, the destroy queue drains and closes
-  before the device destroy, pending buffer maps wake with `ErrBufferDestroyed` and mapped ranges detach. Direct
-  `core.Device.Destroy` callers run the same sweep. A debug log line reports torn-down survivors when logging is
-  enabled, and `wgputest.Survivors` exposes the report to tests.
+  before the device destroy, pending buffer maps wake with `ErrBufferDestroyed` and mapped ranges detach, and
+  pending-map registration is atomic with the device lifecycle so a `MapAsync` racing `Release` cannot re-add a
+  destroyed buffer after the final abort. Reconfiguring, unconfiguring or releasing a surface destroys its
+  registered texture views before the old swapchain is unconfigured, replaced or destroyed. Direct `core.Device.Destroy`
+  callers run the same sweep. A debug log line reports torn-down survivors when logging is enabled, and
+  `wgputest.Survivors` exposes the report to tests.
 
 ## [0.35.15] - 2026-12-20
 

@@ -233,7 +233,15 @@ func (b *Buffer) MapAsync(mode MapMode, offset, size uint64) (*MapPending, error
 	if b.device != nil {
 		subIdx = b.device.LastSubmissionIndex()
 	}
-	b.core.Device().RegisterPendingMap(subIdx, b.core)
+	if testHookAfterBeginMap != nil {
+		testHookAfterBeginMap()
+	}
+	if dev := b.core.Device(); dev == nil || !dev.RegisterPendingMap(subIdx, b.core) {
+		// The device entered Closing/Closed before registration: the buffer
+		// was or will be swept and must not be appended after the final
+		// pending-map abort. MarkDestroyed wakes the waiter idempotently.
+		b.core.MarkDestroyed()
+	}
 	return acquireMapPending(b, b.core.Waiter()), nil
 }
 

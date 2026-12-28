@@ -246,6 +246,10 @@ func (t SurfaceTargetUnsafe) halTarget() (hal.SurfaceTarget, error) {
 // Configure configures the surface for presentation.
 // Must be called before GetCurrentTexture().
 //
+// Reconfiguring tears down the texture views registered for the surface's old
+// swapchain before the old swapchain is replaced: those views are invalidated
+// once Configure returns.
+//
 // It returns ErrSurfaceZeroArea when the width or height is zero, or when the
 // backend sees the window at zero size, as Vulkan can while a window is
 // minimized. Configure it again once the window has a non-zero size.
@@ -323,7 +327,8 @@ func mapSurfaceConfigureError(err error) error {
 	return err
 }
 
-// Unconfigure removes the surface configuration.
+// Unconfigure removes the surface configuration. Texture views registered for
+// the surface's swapchain are torn down before the swapchain is unconfigured.
 func (s *Surface) Unconfigure() {
 	s.impl.Unconfigure()
 }
@@ -454,9 +459,10 @@ func (s *Surface) DiscardTexture() {
 // directly, so the three lost their only caller and go with the seam that
 // replaced them (ADR-070 S11).
 
-// Release releases the surface: the implementation destroys the HAL surfaces,
-// and this layer then unregisters the surface from its instance's registry and
-// drops the target ownership source, in the pre-move order.
+// Release releases the surface: the implementation destroys the HAL surfaces
+// (after tearing down any registered texture views of the swapchain), and this
+// layer then unregisters the surface from its instance's registry and drops the
+// target ownership source, in the pre-move order.
 func (s *Surface) Release() {
 	s.impl.Release()
 	if s.instance != nil {

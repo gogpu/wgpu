@@ -38,6 +38,11 @@ type Surface struct {
 	// the state machine Unconfigured -> Configured -> Acquired -> Configured.
 	core *core.Surface
 
+	// views is the same core.Surface kept for the lifetime of the wrapper so
+	// surface view creation/release can take its view gate without racing
+	// Release clearing core.
+	views *core.Surface
+
 	// device is the seam view of the device the surface is configured against;
 	// nil until Configure succeeds.
 	device DeviceHost
@@ -97,6 +102,7 @@ type Init struct {
 func New(init Init) *Surface {
 	return &Surface{
 		core:           init.Core,
+		views:          init.Core,
 		target:         init.Target,
 		targetSet:      init.TargetSet,
 		currentBackend: init.Backend,
@@ -109,7 +115,20 @@ func New(init Init) *Surface {
 // already-created HAL surface. Such a surface owns no platform target, so a
 // backend switch cannot re-create it.
 func NewFromHAL(coreSurface *core.Surface) *Surface {
-	return &Surface{core: coreSurface}
+	return &Surface{core: coreSurface, views: coreSurface}
+}
+
+// viewCore returns the core.Surface whose view gate orders view operations
+// against surface teardown. Production surfaces carry it in views for the
+// whole lifetime; test literals that set only core fall back to it.
+func (s *Surface) viewCore() *core.Surface {
+	if s == nil {
+		return nil
+	}
+	if s.views != nil {
+		return s.views
+	}
+	return s.core
 }
 
 // Core returns the core surface state the surface records against, or nil
@@ -231,6 +250,18 @@ func (s *Surface) Configure(host DeviceHost, config *SurfaceConfiguration, sameI
 		AlphaMode:   config.AlphaMode,
 	}
 
+	// Serialize against surface view creation and Release, and sweep the
+	// registered views before touching the old swapchain: a view created from
+	// an image of the old swapchain must be destroyed before the raw surface
+	// is unconfigured or reconfigured.
+	coreSurface := s.viewCore()
+	if coreSurface == nil {
+		return core.ErrReleased
+	}
+	coreSurface.LockViewTeardown()
+	defer coreSurface.UnlockViewTeardown()
+	s.sweepViews(coreSurface)
+
 	// Create or re-create the HAL surface on the correct backend's HAL
 	// instance. Surface creation is deferred from CreateSurface() to here
 	// because we need to know the device's backend. Creating a Vulkan surface
@@ -246,7 +277,7 @@ func (s *Surface) Configure(host DeviceHost, config *SurfaceConfiguration, sameI
 	s.destroySwapchainTexture()
 
 	s.device = host
-	return s.core.Configure(host.Core(), halConfig)
+	return coreSurface.Configure(host.Core(), halConfig)
 }
 
 // Unconfigure removes the surface configuration.
@@ -254,8 +285,29 @@ func (s *Surface) Unconfigure() {
 	if s == nil || s.released {
 		return
 	}
+	coreSurface := s.viewCore()
+	if coreSurface != nil {
+		coreSurface.LockViewTeardown()
+		defer coreSurface.UnlockViewTeardown()
+		s.sweepViews(coreSurface)
+	}
 	s.destroySwapchainTexture()
-	s.core.Unconfigure()
+	if coreSurface != nil {
+		coreSurface.Unconfigure()
+	}
+}
+
+// sweepViews destroys the registered views of coreSurface while the surface
+// view gate is held for teardown, so the swapchain can be unconfigured,
+// reconfigured or destroyed afterwards. The device is the surface's currently
+// configured host; an unconfigured surface has no views to sweep.
+func (s *Surface) sweepViews(coreSurface *core.Surface) {
+	if s == nil || s.device == nil || coreSurface == nil {
+		return
+	}
+	if dev := s.device.Core(); dev != nil {
+		dev.SweepSurfaceViews(coreSurface)
+	}
 }
 
 // GetCurrentTexture acquires the next texture for rendering.
@@ -601,10 +653,16 @@ func (s *Surface) Release() {
 	if s == nil || s.released {
 		return
 	}
+	coreSurface := s.viewCore()
+	if coreSurface != nil {
+		coreSurface.LockViewTeardown()
+		defer coreSurface.UnlockViewTeardown()
+	}
 	s.released = true
+	s.sweepViews(coreSurface)
 	s.destroySwapchainTexture()
-	if s.core != nil {
-		DestroyHALSurfaces(s.core, s.halSurfaces, s.currentBackend, s.surfaceCreated)
+	if coreSurface != nil {
+		DestroyHALSurfaces(coreSurface, s.halSurfaces, s.currentBackend, s.surfaceCreated)
 	}
 	s.core = nil
 	s.halSurfaces = nil
@@ -690,6 +748,17 @@ func (st *SurfaceTexture) borrowedResource() *resource.Texture {
 // CreateView creates a texture view of this surface texture and returns the
 // resource-package view; the root declaration layer wraps it.
 func (st *SurfaceTexture) CreateView(desc *TextureViewDescriptor) (*resource.TextureView, error) {
+	if st == nil || st.surface == nil {
+		return nil, core.ErrReleased
+	}
+	coreSurface := st.surface.viewCore()
+	if coreSurface == nil {
+		return nil, core.ErrReleased
+	}
+	// Serialize against surface Configure/Unconfigure/Release: they hold the
+	// write side while sweeping the surface's views before the swapchain dies.
+	coreSurface.LockViewOp()
+	defer coreSurface.UnlockViewOp()
 	if !st.isUsable() {
 		return nil, core.ErrReleased
 	}

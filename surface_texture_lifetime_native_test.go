@@ -544,8 +544,11 @@ func TestSurfaceTextureLeaseAcrossReconfigureAndUnconfigure(t *testing.T) {
 	if _, err := device.CreateTextureView(texture, nil); !errors.Is(err, ErrReleased) {
 		t.Fatalf("Device.CreateTextureView after Unconfigure = %v, want ErrReleased", err)
 	}
-	if view.Texture() == nil {
-		t.Fatal("TextureView.Texture did not preserve its parent after Unconfigure")
+	if view.Texture() != nil {
+		t.Fatal("TextureView.Texture returned its parent after Unconfigure destroyed the surface view")
+	}
+	if rawDevice.destroyedViews != 1 {
+		t.Fatalf("Unconfigure left the surface view alive: destroyedViews = %d, want 1", rawDevice.destroyedViews)
 	}
 
 	texture.Release()

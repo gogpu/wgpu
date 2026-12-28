@@ -408,6 +408,16 @@ func (v *TextureView) ChildDestroyer() core.ChildDestroyer {
 	return v
 }
 
+// SurfaceCore returns the core surface a surface texture view borrows from,
+// or nil for an ordinary device view. The device registry stores it so the
+// surface teardown paths can sweep the views before the swapchain dies.
+func (v *TextureView) SurfaceCore() *core.Surface {
+	if v == nil {
+		return nil
+	}
+	return v.surface
+}
+
 // HAL returns the HAL texture view.
 func (v *TextureView) HAL() hal.TextureView {
 	if v == nil {
@@ -545,6 +555,12 @@ func (v *TextureView) IsReleased() bool {
 // prevents descriptor use-after-free on DX12 with maxFramesInFlight=2
 // (BUG-DX12-007).
 func (v *TextureView) Release() {
+	if v.surface != nil {
+		// Surface views serialize against surface Configure/Unconfigure/Release,
+		// which sweep the surface's views before tearing the swapchain down.
+		v.surface.LockViewOp()
+		defer v.surface.UnlockViewOp()
+	}
 	if v.released == nil || !v.released.CompareAndSwap(false, true) {
 		return
 	}

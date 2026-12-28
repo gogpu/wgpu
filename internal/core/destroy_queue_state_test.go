@@ -133,6 +133,55 @@ func TestDestroyQueueCloseIfEmptyWaitForActiveCallback(t *testing.T) {
 	}
 }
 
+// TestDestroyQueueCloseIfEmptyPausedBeforeReentrantDefer pauses the last active
+// callback immediately before its re-entrant Defer while the final close is
+// driven, then again while the re-entrant entry is pending: CloseIfEmpty must
+// refuse both times, the inner callback must run in the draining fixpoint, and
+// only then may the queue close.
+func TestDestroyQueueCloseIfEmptyPausedBeforeReentrantDefer(t *testing.T) {
+	q := NewDestroyQueue()
+	q.SetDraining()
+	entered := make(chan struct{})
+	allowDefer := make(chan struct{})
+	deferred := make(chan struct{})
+	allowReturn := make(chan struct{})
+	innerRan := make(chan struct{})
+	q.Defer(0, "outer", func() {
+		close(entered)
+		<-allowDefer
+		q.Defer(0, "inner", func() { close(innerRan) })
+		close(deferred)
+		<-allowReturn
+	})
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		q.FlushAll()
+	}()
+	<-entered
+	if q.CloseIfEmpty() {
+		close(allowDefer)
+		close(allowReturn)
+		t.Fatal("CloseIfEmpty = true while the last active callback is paused before its re-entrant Defer")
+	}
+	close(allowDefer)
+	<-deferred
+	if q.CloseIfEmpty() {
+		close(allowReturn)
+		t.Fatal("CloseIfEmpty = true while the active callback has queued a re-entrant destroy")
+	}
+	close(allowReturn)
+	<-flushDone
+	select {
+	case <-innerRan:
+	default:
+		t.Fatal("re-entrant destroy did not run in the draining fixpoint")
+	}
+	if !q.CloseIfEmpty() {
+		t.Fatal("CloseIfEmpty = false after the fixpoint drained the re-entrant destroy")
+	}
+}
+
 func TestDestroyQueueTriageAfterCloseIsNoop(t *testing.T) {
 	q := NewDestroyQueue()
 	q.SetDraining()

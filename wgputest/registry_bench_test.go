@@ -19,6 +19,13 @@ func benchNoopDevice(b *testing.B) *wgpu.Device {
 	return dev
 }
 
+func waitIdleBench(b *testing.B, dev *wgpu.Device) {
+	b.Helper()
+	if err := dev.WaitIdle(); err != nil {
+		b.Fatalf("WaitIdle: %v", err)
+	}
+}
+
 func BenchmarkRegistryBufferCreateRelease(b *testing.B) {
 	dev := benchNoopDevice(b)
 	desc := &wgpu.BufferDescriptor{
@@ -35,7 +42,7 @@ func BenchmarkRegistryBufferCreateRelease(b *testing.B) {
 		buf.Release()
 	}
 	b.StopTimer()
-	_ = dev.WaitIdle()
+	waitIdleBench(b, dev)
 }
 
 func BenchmarkRegistryTextureViewCreateRelease(b *testing.B) {
@@ -60,11 +67,11 @@ func BenchmarkRegistryTextureViewCreateRelease(b *testing.B) {
 		}
 		view.Release()
 		if i%64 == 63 {
-			_ = dev.WaitIdle()
+			waitIdleBench(b, dev)
 		}
 	}
 	b.StopTimer()
-	_ = dev.WaitIdle()
+	waitIdleBench(b, dev)
 }
 
 func BenchmarkRegistryBindGroupCreateRelease(b *testing.B) {
@@ -84,11 +91,11 @@ func BenchmarkRegistryBindGroupCreateRelease(b *testing.B) {
 		}
 		bg.Release()
 		if i%64 == 63 {
-			_ = dev.WaitIdle()
+			waitIdleBench(b, dev)
 		}
 	}
 	b.StopTimer()
-	_ = dev.WaitIdle()
+	waitIdleBench(b, dev)
 }
 
 func BenchmarkRegistryBufferCreateReleaseParallel(b *testing.B) {
@@ -109,7 +116,7 @@ func BenchmarkRegistryBufferCreateReleaseParallel(b *testing.B) {
 		}
 	})
 	b.StopTimer()
-	_ = dev.WaitIdle()
+	waitIdleBench(b, dev)
 }
 
 // BenchmarkRegistryFrameBatch models gg's per-frame transient resources
@@ -154,9 +161,9 @@ func BenchmarkRegistryFrameBatch(b *testing.B) {
 		bg1.Release()
 		bg2.Release()
 		if i%64 == 63 {
-			_ = dev.WaitIdle()
+			waitIdleBench(b, dev)
 		}
 	}
 	b.StopTimer()
-	_ = dev.WaitIdle()
+	waitIdleBench(b, dev)
 }

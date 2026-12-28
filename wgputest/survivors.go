@@ -71,8 +71,9 @@ type Survivor struct {
 // contract: BindGroup, Tlas, Blas, RenderPipeline, ComputePipeline,
 // PipelineLayout, BindGroupLayout, ShaderModule, TextureView, Sampler,
 // QuerySet, Fence, Texture, Buffer — dependents before what they reference.
-// Within one kind the order is registry slot order, which is creation order
-// for a given kind.
+// Within one kind the order is registry slot order: slots are reused LIFO
+// after a child is destroyed, so slot order is stable but not necessarily
+// creation order.
 //
 // A zero result is nil: nil is returned for a nil device, before Release, and
 // when Release found no survivors. Because it is nil in both the

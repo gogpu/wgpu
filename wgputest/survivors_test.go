@@ -77,6 +77,52 @@ func TestSurvivorsNoopForcedAndClean(t *testing.T) {
 	cleanCleanup()
 }
 
+// TestSurvivorsRegistrySlotOrderAfterSlotReuse pins the documented order:
+// survivors of one kind follow registry slot order, and a slot freed by a
+// released child is reused LIFO, so the reused child can precede an older one.
+func TestSurvivorsRegistrySlotOrderAfterSlotReuse(t *testing.T) {
+	dev, _, cleanup, err := NewNoopDevice()
+	if err != nil {
+		t.Fatalf("NewNoopDevice: %v", err)
+	}
+	running := true
+	stop := func() {
+		if running {
+			cleanup()
+			running = false
+		}
+	}
+	defer stop()
+
+	a, err := dev.CreateBuffer(&wgpu.BufferDescriptor{
+		Label: "slot-a", Size: 16, Usage: gputypes.BufferUsageVertex | gputypes.BufferUsageCopyDst,
+	})
+	if err != nil {
+		t.Fatalf("CreateBuffer(a): %v", err)
+	}
+	if _, err := dev.CreateBuffer(&wgpu.BufferDescriptor{
+		Label: "slot-b", Size: 16, Usage: gputypes.BufferUsageVertex | gputypes.BufferUsageCopyDst,
+	}); err != nil {
+		t.Fatalf("CreateBuffer(b): %v", err)
+	}
+	a.Release()
+	if _, err := dev.CreateBuffer(&wgpu.BufferDescriptor{
+		Label: "slot-c", Size: 16, Usage: gputypes.BufferUsageVertex | gputypes.BufferUsageCopyDst,
+	}); err != nil {
+		t.Fatalf("CreateBuffer(c): %v", err)
+	}
+
+	dev.Release()
+	want := []Survivor{
+		{Kind: SurvivorBuffer, Label: "slot-c"},
+		{Kind: SurvivorBuffer, Label: "slot-b"},
+	}
+	if got := Survivors(dev); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Survivors after slot reuse = %+v, want %+v", got, want)
+	}
+	stop()
+}
+
 func TestSurvivorsSoftwareForced(t *testing.T) {
 	dev, _, cleanup, err := NewSoftwareDevice()
 	if errors.Is(err, ErrUnavailable) {

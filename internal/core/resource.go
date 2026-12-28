@@ -1864,6 +1864,14 @@ type Surface struct {
 
 	// mu protects state transitions.
 	mu sync.Mutex
+
+	// viewGate orders surface texture-view operations (creation and Release)
+	// against surface teardown. View creation and Release take the read side;
+	// surface Configure/Unconfigure/Release take the write side before
+	// sweeping the surface's registered views and tearing down the swapchain.
+	// Lock order: viewGate → mu and viewGate → device registry.mu; never take
+	// viewGate while holding mu or the registry lock.
+	viewGate sync.RWMutex
 }
 
 // NewSurface creates a core Surface wrapping a HAL surface.

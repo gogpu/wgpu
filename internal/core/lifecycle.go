@@ -136,6 +136,14 @@ type ChildDestroyer interface {
 	DestroyChildHAL()
 }
 
+// surfaceViewDestroyer is implemented by a child destroyer whose child is
+// bound to a surface (a TextureView created from SurfaceTexture.CreateView).
+// The surface teardown paths use it to find the views that must die before
+// the swapchain is unconfigured, reconfigured or destroyed.
+type surfaceViewDestroyer interface {
+	SurfaceCore() *Surface
+}
+
 // Survivor describes one live registered child the Release sweep tore down.
 // It carries no pointers; Label is the string header from the descriptor.
 type Survivor struct {
@@ -148,10 +156,13 @@ type Survivor struct {
 type childEntry struct {
 	settle    *atomic.Bool
 	destroyer ChildDestroyer
-	label     string
-	kind      ChildKind
-	gen       uint32
-	state     childState
+	// surface is the surface this child is bound to (surface texture views),
+	// or nil for ordinary children.
+	surface *Surface
+	label   string
+	kind    ChildKind
+	gen     uint32
+	state   childState
 }
 
 // deviceLifecycle coordinates child creation, registration and exactly-once
@@ -264,6 +275,10 @@ func (l *deviceLifecycle) registerLocked(kind ChildKind, label string, settle *a
 	e.label = label
 	e.settle = settle
 	e.destroyer = destroyer
+	e.surface = nil
+	if sv, ok := destroyer.(surfaceViewDestroyer); ok {
+		e.surface = sv.SurfaceCore()
+	}
 	e.state = childAlive
 	return ChildHandle{slot: idx + 1, gen: e.gen}
 }
@@ -351,6 +366,7 @@ func (d *Device) finishChild(h ChildHandle) {
 		e.state = childSlotFree
 		e.settle = nil
 		e.destroyer = nil
+		e.surface = nil
 		e.label = ""
 		e.kind = 0
 		l.free = append(l.free, h.slot-1)
@@ -360,6 +376,113 @@ func (d *Device) finishChild(h ChildHandle) {
 	}
 	l.cond.Broadcast()
 	l.mu.Unlock()
+}
+
+// SweepSurfaceViews destroys every registered child bound to surface before
+// the caller unconfigures, reconfigures or destroys the surface's swapchain.
+// The caller holds the surface view teardown lock (LockViewTeardown), so no
+// view creation or Release interleaves. If the surface has bound children the
+// device is made idle and deferred destroys are drained first, so a view
+// already claimed Destroying from a deferred Release is destroyed before the
+// swapchain too; remaining Alive views are then claimed and destroyed
+// synchronously. Lock order: surface viewGate -> registry.mu; no lock is held
+// while a destroyer runs.
+func (d *Device) SweepSurfaceViews(surface *Surface) {
+	l := d.lifecycle
+	if l == nil || surface == nil {
+		return
+	}
+	l.mu.Lock()
+	has := l.hasSurfaceChildLocked(surface)
+	l.mu.Unlock()
+	if !has {
+		return
+	}
+	d.drainSurfaceViewQueue()
+	for {
+		l.mu.Lock()
+		c, ok := l.claimFirstSurfaceAliveLocked(surface)
+		if !ok {
+			if l.hasSurfaceChildLocked(surface) {
+				l.mu.Unlock()
+				d.drainSurfaceViewQueue()
+				l.mu.Lock()
+				if l.hasSurfaceChildLocked(surface) {
+					l.cond.Wait()
+				}
+				l.mu.Unlock()
+				continue
+			}
+			l.mu.Unlock()
+			return
+		}
+		l.mu.Unlock()
+		if c.settle != nil {
+			c.settle.Store(true)
+		}
+		if c.destroyer != nil {
+			c.destroyer.DestroyChildHAL()
+		}
+		d.finishChild(c.handle)
+		if dq := d.destroyQueue; dq != nil {
+			dq.FlushAll()
+		}
+	}
+}
+
+// drainSurfaceViewQueue makes the HAL device idle and drains deferred destroys,
+// so a surface view released earlier (Destroying in the DestroyQueue) has its
+// HAL view destroyed. On a failed idle wait the queue is flushed, matching
+// Device.Release's policy for a lost device.
+func (d *Device) drainSurfaceViewQueue() {
+	waited := false
+	if hd, ok := d.HalDeviceHandle(); ok && hd != nil {
+		if err := hd.WaitIdle(); err != nil {
+			hal.Logger().Error("wgpu: surface teardown: wait idle failed", "error", err)
+		} else {
+			waited = true
+		}
+	}
+	dq := d.destroyQueue
+	if dq == nil {
+		return
+	}
+	if waited {
+		dq.Triage(^uint64(0))
+	}
+	dq.FlushAll()
+}
+
+// hasSurfaceChildLocked reports whether any live or destroying registry entry
+// is bound to surface. The caller holds l.mu.
+func (l *deviceLifecycle) hasSurfaceChildLocked(surface *Surface) bool {
+	for i := range l.entries {
+		e := &l.entries[i]
+		if e.surface == surface && (e.state == childAlive || e.state == childDestroying) {
+			return true
+		}
+	}
+	return false
+}
+
+// claimFirstSurfaceAliveLocked claims the first Alive child bound to surface
+// in slot order. The caller holds l.mu.
+func (l *deviceLifecycle) claimFirstSurfaceAliveLocked(surface *Surface) (claimedChild, bool) {
+	for i := range l.entries {
+		e := &l.entries[i]
+		if e.state != childAlive || e.surface != surface {
+			continue
+		}
+		e.state = childDestroying
+		l.destroyInflight++
+		return claimedChild{
+			handle:    ChildHandle{slot: uint32(i + 1), gen: e.gen},
+			label:     e.label,
+			settle:    e.settle,
+			destroyer: e.destroyer,
+		}, true
+	}
+	return claimedChild{}, false
 }
 
 // CloseAndSweep enters Closing and tears the device down in D5 order:
