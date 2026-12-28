@@ -39,3 +39,5 @@ func (s *Surface) halHandles() hal.Handles {
 	}
 	return hal.Handles{Kind: hal.KindBrowser}
 }
+
+func (*Texture) borrowMetalTexture() (uintptr, func()) { return 0, nil }

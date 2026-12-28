@@ -47,3 +47,7 @@ func (s *Surface) halHandles() hal.Handles {
 	}
 	return coreSurface.HALHandles()
 }
+
+func (t *Texture) borrowMetalTexture() (uintptr, func()) {
+	return t.impl.BorrowMetalTexture()
+}

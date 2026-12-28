@@ -83,6 +83,8 @@ GOOS=js GOARCH=wasm go build -o app.wasm .
 > | `GOOS=js` | syscall/js → Browser WebGPU | Web applications |
 >
 > **API consistency:** The public API compiles on all build targets. The `HAL()` accessors on `Instance`, `Adapter`, `Device` and `Surface` exist on every build and return `hal.Handles` in that build's terms — the native backend's handles, `KindWebGPU` handles behind the wgpu-native binding, or `KindBrowser` on the browser build — and a nil or released object answers the zero `Handles` (`KindUnknown`). Use `RequestAdapter` → `RequestDevice` for the standard cross-backend path.
+>
+> **Metal interop:** On the native Go Metal backend, `Texture.BorrowMetalTexture()` lets a compositor sample an offscreen texture created with `TextureUsageTextureBinding` without a CPU copy. Keep the device alive, synchronize access and call the returned function after the last GPU read. An unavailable borrow returns `(0, nil)`.
 
 ---
 
