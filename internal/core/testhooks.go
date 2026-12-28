@@ -2,6 +2,12 @@ package core
 
 import "github.com/gogpu/gputypes"
 
+// testHookBeforeChildDestroyLock is a package test seam called by the core
+// child Destroy implementations immediately before they acquire the device's
+// snatch write lock. A test sets it to pause a child destroy and interleave a
+// device destroy; it is nil outside tests.
+var testHookBeforeChildDestroyLock func()
+
 // TestHooks is the recording seam behind package wgputest. The public methods
 // report what the caller did: one EncoderCreated per Device.CreateCommandEncoder
 // call and one Submitted per Queue.Submit call. Work the core does internally —

@@ -96,16 +96,22 @@ func (t *Texture) Destroy() {
 		return
 	}
 
-	readGuard := t.device.SnatchLock().Read()
-	halDevice := t.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes. A read-then-write
+	// sequence let Device.Destroy run in between and call the child destroy on
+	// a destroyed HAL device.
+	exclusiveGuard := t.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := t.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := t.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halTexture := t.raw.Snatch(exclusiveGuard)
 	if halTexture == nil {
@@ -143,16 +149,20 @@ func (s *Sampler) Destroy() {
 		return
 	}
 
-	readGuard := s.device.SnatchLock().Read()
-	halDevice := s.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := s.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := s.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := s.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halSampler := s.raw.Snatch(exclusiveGuard)
 	if halSampler == nil {
@@ -203,16 +213,20 @@ func (bgl *BindGroupLayout) Destroy() {
 		return
 	}
 
-	readGuard := bgl.device.SnatchLock().Read()
-	halDevice := bgl.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := bgl.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := bgl.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := bgl.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halLayout := bgl.raw.Snatch(exclusiveGuard)
 	if halLayout == nil {
@@ -255,16 +269,20 @@ func (pl *PipelineLayout) Destroy() {
 		return
 	}
 
-	readGuard := pl.device.SnatchLock().Read()
-	halDevice := pl.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := pl.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := pl.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := pl.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halLayout := pl.raw.Snatch(exclusiveGuard)
 	if halLayout == nil {
@@ -302,16 +320,20 @@ func (bg *BindGroup) Destroy() {
 		return
 	}
 
-	readGuard := bg.device.SnatchLock().Read()
-	halDevice := bg.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := bg.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := bg.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := bg.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halGroup := bg.raw.Snatch(exclusiveGuard)
 	if halGroup == nil {
@@ -349,16 +371,20 @@ func (sm *ShaderModule) Destroy() {
 		return
 	}
 
-	readGuard := sm.device.SnatchLock().Read()
-	halDevice := sm.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := sm.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := sm.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := sm.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halModule := sm.raw.Snatch(exclusiveGuard)
 	if halModule == nil {
@@ -396,16 +422,20 @@ func (rp *RenderPipeline) Destroy() {
 		return
 	}
 
-	readGuard := rp.device.SnatchLock().Read()
-	halDevice := rp.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := rp.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := rp.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := rp.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halPipeline := rp.raw.Snatch(exclusiveGuard)
 	if halPipeline == nil {
@@ -443,16 +473,20 @@ func (cp *ComputePipeline) Destroy() {
 		return
 	}
 
-	readGuard := cp.device.SnatchLock().Read()
-	halDevice := cp.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := cp.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := cp.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := cp.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halPipeline := cp.raw.Snatch(exclusiveGuard)
 	if halPipeline == nil {
@@ -500,16 +534,20 @@ func (qs *QuerySet) Destroy() {
 		return
 	}
 
-	readGuard := qs.device.SnatchLock().Read()
-	halDevice := qs.device.Raw(readGuard)
-	readGuard.Release()
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
+	}
 
+	// Take the exclusive guard first and look up the HAL device under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result stays alive until the child destroy finishes.
+	exclusiveGuard := qs.device.SnatchLock().Write()
+	defer exclusiveGuard.Release()
+
+	halDevice := qs.device.RawUnderExclusive(exclusiveGuard)
 	if halDevice == nil {
 		return
 	}
-
-	exclusiveGuard := qs.device.SnatchLock().Write()
-	defer exclusiveGuard.Release()
 
 	halQuerySet := qs.raw.Snatch(exclusiveGuard)
 	if halQuerySet == nil {

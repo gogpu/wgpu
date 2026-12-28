@@ -142,6 +142,36 @@ func orZero(d *Device) *Device {
 	return d
 }
 
+// beginChildCreation enters the device's creation barrier before a child's HAL
+// create call. It returns false when the device has been released or is
+// closing, so the creation never reaches a HAL device being torn down.
+func (d *Device) beginChildCreation() bool {
+	if d.core == nil || d.released.Load() {
+		return false
+	}
+	return d.core.BeginChildCreation()
+}
+
+// commitChildCreation completes a child creation entered with
+// beginChildCreation. When it returns false the device began closing while
+// the HAL call ran: the caller must destroy the just-created HAL object while
+// the device is still alive (the creation is still counted in flight) and
+// then call endChildCreation.
+func (d *Device) commitChildCreation() bool {
+	if d.released.Load() {
+		return false
+	}
+	return d.core.CommitChildCreation()
+}
+
+// endChildCreation ends a child creation that produced no accepted child:
+// a failed HAL create, or a rejected commit after destroying the object.
+func (d *Device) endChildCreation() {
+	if d.core != nil {
+		d.core.EndChildCreation()
+	}
+}
+
 // Core returns the core device state a child records against.
 func (d *Device) Core() *core.Device {
 	if d == nil {
@@ -238,6 +268,9 @@ func (d *Device) CreateBuffer(halDesc *hal.BufferDescriptor) (*resource.Buffer, 
 		return nil, fmt.Errorf("wgpu: buffer descriptor is nil")
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	coreBuffer, err := d.core.CreateBuffer(&gputypes.BufferDescriptor{
 		Label:            halDesc.Label,
 		Size:             halDesc.Size,
@@ -245,7 +278,13 @@ func (d *Device) CreateBuffer(halDesc *hal.BufferDescriptor) (*resource.Buffer, 
 		MappedAtCreation: halDesc.MappedAtCreation,
 	})
 	if err != nil {
+		d.endChildCreation()
 		return nil, err
+	}
+	if !d.commitChildCreation() {
+		coreBuffer.Destroy()
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	// Initialize ResourceRef with onZero callback for refcount-driven destruction.
@@ -299,9 +338,18 @@ func (d *Device) CreateTexture(halDesc *hal.TextureDescriptor) (*resource.Textur
 		halDesc.Usage |= gputypes.TextureUsageRenderAttachment
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halTexture, err := halDevice.CreateTexture(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create texture: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyTexture(halTexture)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	// Create core.Texture for TrackerIndex allocation. This enables submit-time
@@ -460,9 +508,18 @@ func (d *Device) CreateTextureView(texture *resource.Texture, halDesc *hal.Textu
 		halDesc.BaseArrayLayer, halDesc.ArrayLayerCount)
 	halDesc.MipLevelCount = resolveViewMipCount(texture, halDesc.BaseMipLevel, halDesc.MipLevelCount)
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halView, err := halDevice.CreateTextureView(halTexture, halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create texture view: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyTextureView(halView)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	// The view holds its texture's reference until its last owner drops it, as
@@ -520,9 +577,18 @@ func (d *Device) CreateSampler(halDesc *hal.SamplerDescriptor) (*resource.Sample
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halSampler, err := halDevice.CreateSampler(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create sampler: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroySampler(halSampler)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	return resource.NewSampler(halSampler, d, newSamplerRef(d, halDevice, halSampler, halDesc.Label), halDesc.MagFilter, halDesc.MinFilter, halDesc.MipmapFilter), nil
@@ -549,9 +615,18 @@ func (d *Device) CreateShaderModule(halDesc *hal.ShaderModuleDescriptor) (*resou
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halModule, err := halDevice.CreateShaderModule(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, &core.CreateShaderModuleError{Kind: core.CreateShaderModuleErrorHAL, Label: halDesc.Label, HALError: err}
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyShaderModule(halModule)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	// Keep the IR core validated for pipeline introspection, as Rust
@@ -586,9 +661,18 @@ func (d *Device) CreateBindGroupLayout(halDesc *hal.BindGroupLayoutDescriptor) (
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halLayout, err := halDevice.CreateBindGroupLayout(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create bind group layout: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyBindGroupLayout(halLayout)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	// Store a defensive copy of entries for entry-by-entry compatibility checks.
@@ -634,9 +718,18 @@ func (d *Device) CreatePipelineLayout(halDesc *hal.PipelineLayoutDescriptor, lay
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halLayout, err := halDevice.CreatePipelineLayout(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create pipeline layout: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyPipelineLayout(halLayout)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	// Store a copy of the bind group layouts slice for binder validation.
@@ -709,14 +802,24 @@ func (d *Device) CreateBindGroup(desc *BindGroupDescriptor) (*resource.BindGroup
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halGroup, err := halDevice.CreateBindGroup(halDesc)
 	if errors.Is(err, hal.ErrTextureViewNotSampleable) {
+		d.endChildCreation()
 		return nil, &core.CreateBindGroupError{
 			Kind: core.CreateBindGroupErrorTextureViewNotSampleable, Label: desc.Label, HALError: err,
 		}
 	}
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create bind group: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyBindGroup(halGroup)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	// Build late buffer binding info for layout entries with MinBindingSize == 0.
@@ -1181,9 +1284,18 @@ func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, ext
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halPipeline, err := halDevice.CreateRenderPipeline(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, &core.CreateRenderPipelineError{Kind: core.CreateRenderPipelineErrorHAL, Label: halDesc.Label, HALError: err}
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyRenderPipeline(halPipeline)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	var bgCount uint32
@@ -1435,9 +1547,18 @@ func (d *Device) CreateComputePipeline(halDesc *hal.ComputePipelineDescriptor, m
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halPipeline, err := halDevice.CreateComputePipeline(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, &core.CreateComputePipelineError{Kind: core.CreateComputePipelineErrorHAL, Label: halDesc.Label, HALError: err}
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyComputePipeline(halPipeline)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	var bgCount uint32
@@ -1659,9 +1780,18 @@ func (d *Device) CreateFence() (*resource.Fence, error) {
 		return nil, core.ErrReleased
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halFence, err := halDevice.CreateFence()
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create fence: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyFence(halFence)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	return resource.NewFence(halFence, d), nil
@@ -1686,9 +1816,18 @@ func (d *Device) CreateQuerySet(halDesc *hal.QuerySetDescriptor) (*resource.Quer
 		return nil, err
 	}
 
+	if !d.beginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halQS, err := halDevice.CreateQuerySet(halDesc)
 	if err != nil {
+		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create query set: %w", err)
+	}
+	if !d.commitChildCreation() {
+		halDevice.DestroyQuerySet(halQS)
+		d.endChildCreation()
+		return nil, core.ErrReleased
 	}
 
 	coreQS := core.NewQuerySet(halQS, d.core, halDesc.Type, halDesc.Count, halDesc.Label)
@@ -1875,8 +2014,11 @@ func (d *Device) Release() {
 
 	// Step 1: Wait for ALL GPU work to finish. Use the internal path because
 	// the device has already been atomically marked released to close new
-	// entry points.
-	_ = d.waitIdle()
+	// entry points. Release has no error return, so a failed wait is logged and
+	// teardown continues safely.
+	if err := d.waitIdle(); err != nil {
+		hal.Logger().Error("wgpu: device release: wait idle failed", "error", err)
+	}
 
 	// Step 1b: Command encoders never finished or discarded, and command
 	// buffers never submitted or released, still hold the references they
