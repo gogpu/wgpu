@@ -94,6 +94,10 @@ func (b *Blas) IsDestroyed() bool {
 //
 // Normally called by Ref's onZero callback once no command buffer or TLAS
 // references the BLAS anymore.
+func (b *Blas) DestroyChildHAL() {
+	b.Destroy()
+}
+
 func (b *Blas) Destroy() {
 	if b.device == nil || b.raw == nil {
 		return

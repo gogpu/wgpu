@@ -17,6 +17,59 @@ type QuerySet struct {
 	// Release calls see CompareAndSwap succeed for one caller only. It is nil
 	// only on an unguarded zero value, whose Release is a no-op.
 	released *atomic.Bool
+	// child is the device registry handle when the query set was created
+	// through the device; the zero value for unregistered query sets.
+	child core.ChildHandle
+}
+
+// SetChildHandle stores the registry handle the device registered the query
+// set under.
+func (qs *QuerySet) SetChildHandle(h core.ChildHandle) {
+	if qs != nil {
+		qs.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered query set.
+func (qs *QuerySet) ChildHandle() core.ChildHandle {
+	if qs == nil {
+		return core.ChildHandle{}
+	}
+	return qs.child
+}
+
+// SettleChild marks the query set released. It is idempotent; the device
+// sweep calls it before DestroyChildHAL.
+func (qs *QuerySet) SettleChild() {
+	if qs != nil && qs.released != nil {
+		qs.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the query set's actual HAL destruction after the
+// registry claimed it.
+func (qs *QuerySet) DestroyChildHAL() {
+	if qs == nil || qs.core == nil {
+		return
+	}
+	qs.core.Destroy()
+}
+
+// ReleasedFlag returns the query set's released flag for the device registry.
+func (qs *QuerySet) ReleasedFlag() *atomic.Bool {
+	if qs == nil {
+		return nil
+	}
+	return qs.released
+}
+
+// ChildDestroyer returns the core query set as the registry's destroyer.
+func (qs *QuerySet) ChildDestroyer() core.ChildDestroyer {
+	if qs == nil || qs.core == nil {
+		return nil
+	}
+	return qs.core
 }
 
 // NewQuerySet builds a query set over core state and the shared device view.

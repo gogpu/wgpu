@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   acceleration-structure calls. Examples: `ray-traced-triangle` and `ray-scene`. Requires a backend/device that
   exposes `FeatureRayQuery`; no real-hardware Metal ray-tracing evidence exists yet.
 
+- **`wgputest.Survivors` survivor diagnostic** (#473). `wgputest.Survivors(*wgpu.Device) []Survivor` returns,
+  after `Device.Release`, the live child resources the teardown sweep had to destroy — typed `SurvivorKind` and
+  descriptor label, in sweep order — and nil before Release or after a clean Release. The result is a copy, a nil
+  device is safe, and rust/browser builds return nil.
+
 ### Fixed
 
 - **Metal: build TLASes with the indirect 72-byte instance layout** (#456, by @janearc). The default 64-byte
@@ -50,6 +55,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   look up the HAL device under the exclusive snatch lock, closing the window in which `Device.Destroy` could
   destroy the device between a child's read check and its HAL destroy. `Device.Release` logs a failed `WaitIdle` at
   error level instead of discarding it.
+
+- **Device: `Device.Release` tears down every remaining live child resource before destroying the backend device**
+  (#473). A per-device registry tracks every resource created through the device — buffers, textures and their
+  views (including views of acquired surface textures), samplers, bind groups and layouts, shader modules,
+  render/compute pipelines, query sets, fences and ray-query acceleration structures — and `Release` destroys the
+  ones the application left alive in dependency order while the backend device is still alive. Each child is
+  destroyed exactly once: a later child `Release` or GC cleanup is a no-op, the destroy queue drains and closes
+  before the device destroy, pending buffer maps wake with `ErrBufferDestroyed` and mapped ranges detach, and
+  pending-map registration is atomic with the device lifecycle so a `MapAsync` racing `Release` cannot re-add a
+  destroyed buffer after the final abort. Reconfiguring, unconfiguring or releasing a surface destroys its
+  registered texture views before the old swapchain is unconfigured, replaced or destroyed. Direct `core.Device.Destroy`
+  callers run the same sweep. A debug log line reports torn-down survivors when logging is enabled, and
+  `wgputest.Survivors` exposes the report to tests.
 
 ## [0.35.15] - 2026-12-20
 

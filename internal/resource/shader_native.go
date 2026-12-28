@@ -22,6 +22,9 @@ type ShaderModule struct {
 	// Release calls see CompareAndSwap succeed for one caller only. It is nil
 	// only on an unguarded zero value, whose Release is a no-op.
 	released *atomic.Bool
+	// child is the device registry handle when the module was created through
+	// the device; the zero value for unregistered modules.
+	child core.ChildHandle
 	// irModule stores the parsed naga IR for this shader module.
 	// Used for late buffer binding size validation at draw/dispatch time.
 	// Matches Rust wgpu-core's ShaderModule.interface which stores the
@@ -124,6 +127,59 @@ func NewShaderModule(halModule hal.ShaderModule, device core.DeviceView, irModul
 		infoPtr = &info
 	}
 	return &ShaderModule{hal: halModule, device: device, irModule: irModule, irInfo: infoPtr, released: new(atomic.Bool)}
+}
+
+// SetChildHandle stores the registry handle the device registered the shader
+// module under.
+func (m *ShaderModule) SetChildHandle(h core.ChildHandle) {
+	if m != nil {
+		m.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered shader module.
+func (m *ShaderModule) ChildHandle() core.ChildHandle {
+	if m == nil {
+		return core.ChildHandle{}
+	}
+	return m.child
+}
+
+// SettleChild marks the shader module released. It is idempotent; the device
+// sweep calls it before DestroyChildHAL.
+func (m *ShaderModule) SettleChild() {
+	if m != nil && m.released != nil {
+		m.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the shader module's actual HAL destruction after
+// the registry claimed it.
+func (m *ShaderModule) DestroyChildHAL() {
+	if m == nil || m.device == nil {
+		return
+	}
+	if hd := m.device.HALDevice(); hd != nil {
+		hd.DestroyShaderModule(m.hal)
+	}
+}
+
+// ReleasedFlag returns the shader module's released flag for the registry.
+func (m *ShaderModule) ReleasedFlag() *atomic.Bool {
+	if m == nil {
+		return nil
+	}
+	return m.released
+}
+
+// ChildDestroyer returns the shader module as the registry's destroyer. No GC
+// cleanup is armed for modules, so holding the wrapper is safe.
+func (m *ShaderModule) ChildDestroyer() core.ChildDestroyer {
+	if m == nil {
+		return nil
+	}
+	return m
 }
 
 // HAL returns the HAL shader module, or nil.
@@ -300,6 +356,11 @@ func extractShaderBindingSizes(module *ir.Module, uses []valid.GlobalUse) map[ir
 // completes any submission that may reference this shader module.
 func (m *ShaderModule) Release() {
 	if m.released == nil || !m.released.CompareAndSwap(false, true) {
+		return
+	}
+
+	if m.device != nil && m.child.IsValid() && m.device.Core() != nil {
+		m.device.Core().DestroyChild(m.child, true, m.device.LastSubmissionIndex(), "ShaderModule")
 		return
 	}
 

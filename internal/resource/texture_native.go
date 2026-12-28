@@ -47,6 +47,67 @@ type Texture struct {
 	// (ADR-070 S1 F1, the MapPending.Pub pattern). It is written once, when
 	// the frontend creates the wrapper, before the texture is shared.
 	Pub any
+	// child is the device registry handle when the texture was created through
+	// the device; the zero value for unregistered/surface textures.
+	child core.ChildHandle
+}
+
+// SetChildHandle stores the registry handle the device registered the texture
+// under.
+func (t *Texture) SetChildHandle(h core.ChildHandle) {
+	if t != nil {
+		t.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered texture.
+func (t *Texture) ChildHandle() core.ChildHandle {
+	if t == nil {
+		return core.ChildHandle{}
+	}
+	return t.child
+}
+
+// SettleChild marks the texture released. It is idempotent; the device sweep
+// calls it before DestroyChildHAL.
+func (t *Texture) SettleChild() {
+	if t != nil && t.released != nil {
+		t.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the texture's actual HAL and tracker destruction
+// after the registry claimed it.
+func (t *Texture) DestroyChildHAL() {
+	if t == nil {
+		return
+	}
+	if t.coreTexture != nil {
+		t.coreTexture.DestroyHAL()
+		return
+	}
+	if t.device != nil {
+		if hd := t.device.HALDevice(); hd != nil {
+			hd.DestroyTexture(t.hal)
+		}
+	}
+}
+
+// ReleasedFlag returns the texture's released flag for the device registry.
+func (t *Texture) ReleasedFlag() *atomic.Bool {
+	if t == nil {
+		return nil
+	}
+	return t.released
+}
+
+// ChildDestroyer returns the core texture state as the registry's destroyer.
+func (t *Texture) ChildDestroyer() core.ChildDestroyer {
+	if t == nil || t.coreTexture == nil {
+		return nil
+	}
+	return t.coreTexture
 }
 
 // NewTexture builds a texture over a HAL object and the shared device view.
@@ -216,6 +277,9 @@ type TextureView struct {
 	released     *atomic.Bool
 	surface      *core.Surface
 	surfaceLease uint64
+	// child is the device registry handle when the view was created through
+	// the device; the zero value for unregistered/surface views.
+	child core.ChildHandle
 	// ref counts the view's owners: the application, bind groups and command
 	// encoders. nil for a view without one (surface views from
 	// SurfaceTexture.CreateView, wrapped HAL views).
@@ -281,6 +345,77 @@ func NewTextureView(init *TextureViewInit) *TextureView {
 		aspect:          init.Aspect,
 		released:        new(atomic.Bool),
 	}
+}
+
+// SetChildHandle stores the registry handle the device registered the view
+// under.
+func (v *TextureView) SetChildHandle(h core.ChildHandle) {
+	if v != nil {
+		v.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered view.
+func (v *TextureView) ChildHandle() core.ChildHandle {
+	if v == nil {
+		return core.ChildHandle{}
+	}
+	return v.child
+}
+
+// SettleChild marks the view released. It is idempotent; the device sweep
+// calls it before DestroyChildHAL.
+func (v *TextureView) SettleChild() {
+	if v != nil && v.released != nil {
+		v.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the view's actual HAL destruction after the
+// registry claimed it, then drops the parent texture reference the view
+// cloned at creation (device views of a non-surface texture).
+func (v *TextureView) DestroyChildHAL() {
+	if v == nil {
+		return
+	}
+	if v.device != nil {
+		if hd := v.device.HALDevice(); hd != nil {
+			hd.DestroyTextureView(v.hal)
+		}
+	}
+	if v.surface == nil && v.texture != nil {
+		if ref := v.texture.Ref(); ref != nil {
+			ref.Drop()
+		}
+	}
+}
+
+// ReleasedFlag returns the view's released flag for the device registry.
+func (v *TextureView) ReleasedFlag() *atomic.Bool {
+	if v == nil {
+		return nil
+	}
+	return v.released
+}
+
+// ChildDestroyer returns the view as the registry's destroyer. TextureView
+// arms no GC cleanup, so holding the wrapper in the registry is safe.
+func (v *TextureView) ChildDestroyer() core.ChildDestroyer {
+	if v == nil {
+		return nil
+	}
+	return v
+}
+
+// SurfaceCore returns the core surface a surface texture view borrows from,
+// or nil for an ordinary device view. The device registry stores it so the
+// surface teardown paths can sweep the views before the swapchain dies.
+func (v *TextureView) SurfaceCore() *core.Surface {
+	if v == nil {
+		return nil
+	}
+	return v.surface
 }
 
 // HAL returns the HAL texture view.
@@ -420,12 +555,22 @@ func (v *TextureView) IsReleased() bool {
 // prevents descriptor use-after-free on DX12 with maxFramesInFlight=2
 // (BUG-DX12-007).
 func (v *TextureView) Release() {
+	if v.surface != nil {
+		// Surface views serialize against surface Configure/Unconfigure/Release,
+		// which sweep the surface's views before tearing the swapchain down.
+		v.surface.LockViewOp()
+		defer v.surface.UnlockViewOp()
+	}
 	if v.released == nil || !v.released.CompareAndSwap(false, true) {
 		return
 	}
 
 	if v.ref != nil {
 		v.ref.Drop()
+		return
+	}
+	if v.device != nil && v.child.IsValid() && v.device.Core() != nil {
+		v.device.Core().DestroyChild(v.child, true, v.device.LastSubmissionIndex(), "TextureView")
 		return
 	}
 	if v.device != nil {

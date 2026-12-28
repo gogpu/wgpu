@@ -17,5 +17,6 @@ type ShaderModule struct {
 	impl *resource.ShaderModule
 }
 
-// Release destroys the shader module.
+// Release destroys the shader module. After Device.Release has torn the device
+// down, a later Release is a no-op.
 func (m *ShaderModule) Release() { m.impl.Release() }

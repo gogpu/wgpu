@@ -66,12 +66,39 @@ func (d *Device) mapTracker() *deviceMapTracker {
 // completes the given submission index. Called by wgpu.Buffer.MapAsync
 // right after the state machine transitions to Pending.
 //
+// Registration is atomic with the device teardown lifecycle: it appends only
+// while the device is Open and returns false once CloseAndSweep has entered
+// Closing or Closed, so a MapAsync racing Device.Release cannot re-populate
+// the tracker after abortPendingMaps emptied it. The caller marks the buffer
+// destroyed on false so its waiter observes ErrBufferDestroyed.
+//
 // If submissionIndex is 0 the mapping can be resolved immediately — this
 // is the path for buffers that have never been submitted to a queue, for
 // example a MAP_READ staging buffer that the caller writes to before any
 // Submit call. In that case the caller should follow up with
 // PollMaps(completedIdx=0) or device.Poll which will drain the bucket.
-func (d *Device) RegisterPendingMap(submissionIndex uint64, buf *Buffer) {
+//
+// Lock order: lifecycle.mu → deviceMapTracker.mu (abortPendingMaps never takes
+// lifecycle.mu).
+func (d *Device) RegisterPendingMap(submissionIndex uint64, buf *Buffer) bool {
+	l := d.lifecycle
+	if l == nil {
+		d.registerPendingMap(submissionIndex, buf)
+		return true
+	}
+	l.mu.Lock()
+	if l.state != lifecycleOpen {
+		l.mu.Unlock()
+		return false
+	}
+	d.registerPendingMap(submissionIndex, buf)
+	l.mu.Unlock()
+	return true
+}
+
+// registerPendingMap appends buf to the pending-map tracker. The caller holds
+// the device lifecycle lock when the device has one.
+func (d *Device) registerPendingMap(submissionIndex uint64, buf *Buffer) {
 	t := d.mapTracker()
 	t.mu.Lock()
 	existing, ok := t.buckets[submissionIndex]

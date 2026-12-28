@@ -72,6 +72,70 @@ type RenderPipeline struct {
 	// ref is the GPU-aware reference counter for this pipeline (Phase 2).
 	// Clone'd when used in a render pass, Drop'd when GPU completes submission.
 	ref *core.ResourceRef
+	// layoutRef is the cloned reference the pipeline holds on its pipeline
+	// layout until its HAL pipeline is destroyed.
+	layoutRef *core.ResourceRef
+	// child is the device registry handle when the pipeline was created through
+	// the device; the zero value for unregistered pipelines.
+	child core.ChildHandle
+}
+
+// SetChildHandle stores the registry handle the device registered the render
+// pipeline under.
+func (p *RenderPipeline) SetChildHandle(h core.ChildHandle) {
+	if p != nil {
+		p.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered render pipeline.
+func (p *RenderPipeline) ChildHandle() core.ChildHandle {
+	if p == nil {
+		return core.ChildHandle{}
+	}
+	return p.child
+}
+
+// SettleChild marks the render pipeline released. It is idempotent; the device
+// sweep calls it before DestroyChildHAL.
+func (p *RenderPipeline) SettleChild() {
+	if p != nil && p.released != nil {
+		p.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the pipeline's actual HAL destruction after the
+// registry claimed it, then drops the layout reference it held.
+func (p *RenderPipeline) DestroyChildHAL() {
+	if p == nil {
+		return
+	}
+	if p.device != nil {
+		if hd := p.device.HALDevice(); hd != nil {
+			hd.DestroyRenderPipeline(p.hal)
+		}
+	}
+	if p.layoutRef != nil {
+		p.layoutRef.Drop()
+	}
+}
+
+// ReleasedFlag returns the render pipeline's released flag for the registry.
+func (p *RenderPipeline) ReleasedFlag() *atomic.Bool {
+	if p == nil {
+		return nil
+	}
+	return p.released
+}
+
+// ChildDestroyer returns the render pipeline as the registry's destroyer. No
+// GC cleanup is armed for pipelines, so holding the wrapper is safe.
+func (p *RenderPipeline) ChildDestroyer() core.ChildDestroyer {
+	if p == nil {
+		return nil
+	}
+	return p
 }
 
 // RenderPipelineInit carries the creation state of a RenderPipeline. The
@@ -106,6 +170,8 @@ type RenderPipelineInit struct {
 	WritesStencil bool
 	// Ref is the GPU-aware reference counter for this pipeline.
 	Ref *core.ResourceRef
+	// LayoutRef is the cloned reference on the pipeline layout, if any.
+	LayoutRef *core.ResourceRef
 }
 
 // NewRenderPipeline builds a render pipeline from its creation state.
@@ -123,6 +189,7 @@ func NewRenderPipeline(init *RenderPipelineInit) *RenderPipeline {
 		writesDepth:           init.WritesDepth,
 		writesStencil:         init.WritesStencil,
 		ref:                   init.Ref,
+		layoutRef:             init.LayoutRef,
 		released:              new(atomic.Bool),
 	}
 }
@@ -280,6 +347,72 @@ type ComputePipeline struct {
 	// ref is the GPU-aware reference counter for this pipeline (Phase 2).
 	// Clone'd when used in a compute pass, Drop'd when GPU completes submission.
 	ref *core.ResourceRef
+	// device is the device view the pipeline was created on.
+	device core.DeviceView
+	// layoutRef is the cloned reference the pipeline holds on its pipeline
+	// layout until its HAL pipeline is destroyed.
+	layoutRef *core.ResourceRef
+	// child is the device registry handle when the pipeline was created through
+	// the device; the zero value for unregistered pipelines.
+	child core.ChildHandle
+}
+
+// SetChildHandle stores the registry handle the device registered the compute
+// pipeline under.
+func (p *ComputePipeline) SetChildHandle(h core.ChildHandle) {
+	if p != nil {
+		p.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered compute pipeline.
+func (p *ComputePipeline) ChildHandle() core.ChildHandle {
+	if p == nil {
+		return core.ChildHandle{}
+	}
+	return p.child
+}
+
+// SettleChild marks the compute pipeline released. It is idempotent; the
+// device sweep calls it before DestroyChildHAL.
+func (p *ComputePipeline) SettleChild() {
+	if p != nil && p.released != nil {
+		p.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the compute pipeline's actual HAL destruction after
+// the registry claimed it, then drops the layout reference it held.
+func (p *ComputePipeline) DestroyChildHAL() {
+	if p == nil {
+		return
+	}
+	if p.device != nil {
+		if hd := p.device.HALDevice(); hd != nil {
+			hd.DestroyComputePipeline(p.hal)
+		}
+	}
+	if p.layoutRef != nil {
+		p.layoutRef.Drop()
+	}
+}
+
+// ReleasedFlag returns the compute pipeline's released flag for the registry.
+func (p *ComputePipeline) ReleasedFlag() *atomic.Bool {
+	if p == nil {
+		return nil
+	}
+	return p.released
+}
+
+// ChildDestroyer returns the compute pipeline as the registry's destroyer. No
+// GC cleanup is armed for pipelines, so holding the wrapper is safe.
+func (p *ComputePipeline) ChildDestroyer() core.ChildDestroyer {
+	if p == nil {
+		return nil
+	}
+	return p
 }
 
 // ComputePipelineInit carries the creation state of a ComputePipeline. The
@@ -297,6 +430,10 @@ type ComputePipelineInit struct {
 	LateSizedBufferGroups [core.MaxBindGroups]LateSizedBufferGroup
 	// Ref is the GPU-aware reference counter for this pipeline.
 	Ref *core.ResourceRef
+	// Device is the device view the pipeline was created on.
+	Device core.DeviceView
+	// LayoutRef is the cloned reference on the pipeline layout, if any.
+	LayoutRef *core.ResourceRef
 }
 
 // NewComputePipeline builds a compute pipeline from its creation state.
@@ -307,6 +444,8 @@ func NewComputePipeline(init *ComputePipelineInit) *ComputePipeline {
 		bindGroupLayouts:      init.BindGroupLayouts,
 		lateSizedBufferGroups: init.LateSizedBufferGroups,
 		ref:                   init.Ref,
+		device:                init.Device,
+		layoutRef:             init.LayoutRef,
 		released:              new(atomic.Bool),
 	}
 }

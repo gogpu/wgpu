@@ -19,6 +19,7 @@ func init() {
 		}
 		return d.halDevice()
 	})
+	wgputestbridge.RegisterSurvivorsAccessor(wgputestSurvivorsAccessor)
 	wgputestbridge.RegisterDeviceFromHALFactory(func(halDevice, halQueue any, features gputypes.Features, limits gputypes.Limits, label string) (any, error) {
 		hd, ok := halDevice.(hal.Device)
 		if !ok || hd == nil {
@@ -30,6 +31,18 @@ func init() {
 		}
 		return newDeviceFromHAL(hd, hq, features, limits, label), nil
 	})
+}
+
+// wgputestSurvivorsAccessor is the root side of the survivor diagnostic:
+// unwrap the opaque *wgpu.Device the bridge receives and hand the core sweep
+// report to the bridge. A named function rather than an init closure keeps
+// the public package free of logic (ADR-070 public-layer rule).
+func wgputestSurvivorsAccessor(device any) []wgputestbridge.Survivor {
+	d, ok := device.(*Device)
+	if !ok || d == nil || d.impl == nil || d.impl.Core() == nil {
+		return nil
+	}
+	return wgputestbridge.SurvivorsFromCore(d.impl.Core().ReleaseSurvivors())
 }
 
 // newTestDeviceFactory constructs the wgpu Device for package wgputest around

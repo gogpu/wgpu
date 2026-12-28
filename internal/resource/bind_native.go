@@ -19,10 +19,66 @@ type BindGroupLayout struct {
 	// Release calls see CompareAndSwap succeed for one caller only. It is nil
 	// only on an unguarded zero value, whose Release is a no-op.
 	released *atomic.Bool
+	// child is the device registry handle when the layout was created through
+	// the device; the zero value for unregistered layouts.
+	child core.ChildHandle
 	// entries stores the layout entries for entry-by-entry compatibility checks.
 	// This matches Rust wgpu-core's pattern where binder.check_compatibility()
 	// compares layouts by their entries, not by pointer identity.
 	entries []gputypes.BindGroupLayoutEntry
+}
+
+// SetChildHandle stores the registry handle the device registered the layout
+// under.
+func (l *BindGroupLayout) SetChildHandle(h core.ChildHandle) {
+	if l != nil {
+		l.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered layout.
+func (l *BindGroupLayout) ChildHandle() core.ChildHandle {
+	if l == nil {
+		return core.ChildHandle{}
+	}
+	return l.child
+}
+
+// SettleChild marks the layout released. It is idempotent; the device sweep
+// calls it before DestroyChildHAL.
+func (l *BindGroupLayout) SettleChild() {
+	if l != nil && l.released != nil {
+		l.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the layout's actual HAL destruction after the
+// registry claimed it.
+func (l *BindGroupLayout) DestroyChildHAL() {
+	if l == nil || l.device == nil {
+		return
+	}
+	if hd := l.device.HALDevice(); hd != nil {
+		hd.DestroyBindGroupLayout(l.hal)
+	}
+}
+
+// ReleasedFlag returns the layout's released flag for the device registry.
+func (l *BindGroupLayout) ReleasedFlag() *atomic.Bool {
+	if l == nil {
+		return nil
+	}
+	return l.released
+}
+
+// ChildDestroyer returns the layout as the registry's destroyer. No GC cleanup
+// is armed for layouts, so holding the wrapper in the registry is safe.
+func (l *BindGroupLayout) ChildDestroyer() core.ChildDestroyer {
+	if l == nil {
+		return nil
+	}
+	return l
 }
 
 // NewBindGroupLayout builds a bind group layout over a HAL object and the
@@ -122,6 +178,11 @@ func (l *BindGroupLayout) Release() {
 		return
 	}
 
+	if l.device != nil && l.child.IsValid() && l.device.Core() != nil {
+		l.device.Core().DestroyChild(l.child, true, l.device.LastSubmissionIndex(), "BindGroupLayout")
+		return
+	}
+
 	halDevice := l.device.HALDevice()
 	if halDevice == nil {
 		return
@@ -148,6 +209,9 @@ type PipelineLayout struct {
 	// Release calls see CompareAndSwap succeed for one caller only. It is nil
 	// only on an unguarded zero value, whose Release is a no-op.
 	released *atomic.Bool
+	// child is the device registry handle when the layout was created through
+	// the device; the zero value for unregistered layouts.
+	child core.ChildHandle
 	// bindGroupCount is the number of bind group layouts in this layout.
 	// Used for validation in SetBindGroup.
 	bindGroupCount uint32
@@ -166,6 +230,60 @@ type PipelineLayout struct {
 // device view.
 func NewPipelineLayout(halLayout hal.PipelineLayout, device core.DeviceView, bindGroupCount uint32, bindGroupLayouts []*BindGroupLayout, ref *core.ResourceRef) *PipelineLayout {
 	return &PipelineLayout{hal: halLayout, device: device, bindGroupCount: bindGroupCount, bindGroupLayouts: bindGroupLayouts, ref: ref, released: new(atomic.Bool)}
+}
+
+// SetChildHandle stores the registry handle the device registered the pipeline
+// layout under.
+func (l *PipelineLayout) SetChildHandle(h core.ChildHandle) {
+	if l != nil {
+		l.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered pipeline layout.
+func (l *PipelineLayout) ChildHandle() core.ChildHandle {
+	if l == nil {
+		return core.ChildHandle{}
+	}
+	return l.child
+}
+
+// SettleChild marks the pipeline layout released. It is idempotent; the device
+// sweep calls it before DestroyChildHAL.
+func (l *PipelineLayout) SettleChild() {
+	if l != nil && l.released != nil {
+		l.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the pipeline layout's actual HAL destruction after
+// the registry claimed it.
+func (l *PipelineLayout) DestroyChildHAL() {
+	if l == nil || l.device == nil {
+		return
+	}
+	if hd := l.device.HALDevice(); hd != nil {
+		hd.DestroyPipelineLayout(l.hal)
+	}
+}
+
+// ReleasedFlag returns the pipeline layout's released flag for the device
+// registry.
+func (l *PipelineLayout) ReleasedFlag() *atomic.Bool {
+	if l == nil {
+		return nil
+	}
+	return l.released
+}
+
+// ChildDestroyer returns the pipeline layout as the registry's destroyer. No
+// GC cleanup is armed for layouts, so holding the wrapper is safe.
+func (l *PipelineLayout) ChildDestroyer() core.ChildDestroyer {
+	if l == nil {
+		return nil
+	}
+	return l
 }
 
 // HAL returns the HAL pipeline layout, or nil.
@@ -259,6 +377,15 @@ type BindGroup struct {
 	// pointer would make the BindGroup reachable from the cleanup arg, preventing
 	// GC collection and causing the cleanup to never fire.
 	released *atomic.Bool
+	// child is the device registry handle when the bind group was created
+	// through the device; the zero value for unregistered bind groups.
+	child core.ChildHandle
+	// shared holds the GC-cleanup-reachable state; the registry references it
+	// instead of the wrapper so a forgotten bind group can be collected.
+	shared *bindGroupShared
+	// heldRefs are the cloned refs of the texture views, samplers and
+	// acceleration structures the group keeps alive until its HAL destroy.
+	heldRefs []*core.ResourceRef
 	// layout is the bind group layout used to create this bind group.
 	// Stored for draw-time compatibility validation via the binder.
 	layout *BindGroupLayout
@@ -293,6 +420,32 @@ type BindGroup struct {
 	usages *core.BindGroupUsages
 }
 
+// bindGroupShared is the wrapper-independent state the device registry holds
+// as a bind group's destroyer and the GC cleanup shares: it never references
+// the BindGroup wrapper.
+type bindGroupShared struct {
+	released atomic.Bool
+	hal      hal.BindGroup
+	device   core.DeviceView
+	heldRefs []*core.ResourceRef
+}
+
+func (s *bindGroupShared) DestroyChildHAL() {
+	if s == nil {
+		return
+	}
+	if s.device != nil {
+		if hd := s.device.HALDevice(); hd != nil {
+			hd.DestroyBindGroup(s.hal)
+		}
+	}
+	for _, ref := range s.heldRefs {
+		if ref != nil {
+			ref.Drop()
+		}
+	}
+}
+
 // bindGroupCleanupRef holds the data needed to destroy a bind group's HAL
 // resources from a runtime.AddCleanup callback. This struct must NOT reference
 // the BindGroup itself — runtime.AddCleanup requires the callback argument to
@@ -313,6 +466,7 @@ type BindGroupInit struct {
 	LateBufferBindingInfos []LateBufferBindingInfo
 	DynamicBindings        []core.DynamicBinding
 	Ref                    *core.ResourceRef
+	HeldRefs               []*core.ResourceRef
 	BoundBuffers           []*Buffer
 	BoundTextures          []*Texture
 	BoundTlases            []*core.Tlas
@@ -323,14 +477,21 @@ type BindGroupInit struct {
 // view, and arms its GC cleanup. The device that creates a bind group is the
 // only caller.
 func NewBindGroup(init *BindGroupInit) *BindGroup {
+	shared := &bindGroupShared{
+		hal:      init.HAL,
+		device:   init.Device,
+		heldRefs: init.HeldRefs,
+	}
 	g := &BindGroup{
 		hal:                    init.HAL,
 		device:                 init.Device,
-		released:               new(atomic.Bool),
+		released:               &shared.released,
+		shared:                 shared,
 		layout:                 init.Layout,
 		lateBufferBindingInfos: init.LateBufferBindingInfos,
 		dynamicBindings:        init.DynamicBindings,
 		ref:                    init.Ref,
+		heldRefs:               init.HeldRefs,
 		boundBuffers:           init.BoundBuffers,
 		boundTextures:          init.BoundTextures,
 		boundTlases:            init.BoundTlases,
@@ -368,6 +529,84 @@ func (g *BindGroup) HAL() hal.BindGroup {
 		return nil
 	}
 	return g.hal
+}
+
+// SetChildHandle stores the registry handle the device registered the bind
+// group under.
+func (g *BindGroup) SetChildHandle(h core.ChildHandle) {
+	if g != nil {
+		g.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered bind group.
+func (g *BindGroup) ChildHandle() core.ChildHandle {
+	if g == nil {
+		return core.ChildHandle{}
+	}
+	return g.child
+}
+
+// SetHeldRefs stores the cloned resource refs the bind group keeps alive
+// until its HAL bind group is destroyed.
+func (g *BindGroup) SetHeldRefs(refs []*core.ResourceRef) {
+	if g != nil {
+		g.heldRefs = refs
+		if g.shared != nil {
+			g.shared.heldRefs = refs
+		}
+	}
+}
+
+// SettleChild marks the bind group released and stops its GC cleanup. It is
+// idempotent; the device sweep calls it before DestroyChildHAL.
+func (g *BindGroup) SettleChild() {
+	if g == nil || g.released == nil {
+		return
+	}
+	if !g.released.Swap(true) {
+		g.cleanup.Stop()
+	}
+}
+
+// DestroyChildHAL performs the bind group's actual HAL destruction after the
+// registry claimed it, then drops the resource refs it held.
+func (g *BindGroup) DestroyChildHAL() {
+	if g == nil {
+		return
+	}
+	if g.shared != nil {
+		g.shared.DestroyChildHAL()
+		return
+	}
+	if g.device != nil {
+		if hd := g.device.HALDevice(); hd != nil {
+			hd.DestroyBindGroup(g.hal)
+		}
+	}
+	for _, ref := range g.heldRefs {
+		if ref != nil {
+			ref.Drop()
+		}
+	}
+}
+
+// ReleasedFlag returns the bind group's released flag for the device registry.
+func (g *BindGroup) ReleasedFlag() *atomic.Bool {
+	if g == nil {
+		return nil
+	}
+	return g.released
+}
+
+// ChildDestroyer returns the bind group's wrapper-independent teardown state,
+// so a forgotten bind group can still be garbage collected and run AddCleanup.
+func (g *BindGroup) ChildDestroyer() core.ChildDestroyer {
+	if g == nil || g.shared == nil {
+		return nil
+	}
+	return g.shared
 }
 
 // Ref returns the bind group's reference count, or nil for one without it.

@@ -27,6 +27,7 @@ type RenderPipeline struct {
 }
 
 // Release drops the application's ownership reference to the render pipeline.
+// After Device.Release has torn the device down, a later Release is a no-op.
 //
 // If the pipeline is still referenced by in-flight GPU submissions, the HAL
 // pipeline stays alive until the GPU completes and Triage drops all tracked
@@ -49,6 +50,7 @@ type ComputePipeline struct {
 }
 
 // Release drops the application's ownership reference to the compute pipeline.
+// After Device.Release has torn the device down, a later Release is a no-op.
 func (p *ComputePipeline) Release() {
 	if p.impl == nil {
 		return

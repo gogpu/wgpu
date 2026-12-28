@@ -332,62 +332,33 @@ func (d *Device) SnatchLock() *SnatchLock {
 // If the device has no HAL integration (ID-based API only), this only
 // marks the device as invalid.
 func (d *Device) Destroy() {
-	// Enter Closing before marking the device invalid: an in-flight child
-	// creation that finishes its HAL call from now on is rejected and destroys
-	// its object on the still-alive HAL device, which Destroy waits for before
-	// it proceeds to the HAL teardown.
-	d.markClosing()
+	untrackResource(uintptr(unsafe.Pointer(d))) //nolint:gosec // debug tracking uses pointer as unique ID
+
+	// Enter Closing, wait for in-flight creations/destroys, sweep the
+	// remaining live public children, dispose internal device-owned resources,
+	// run the final DestroyQueue fixpoint and close the queue. A sweep already
+	// run by internal/device.Release is a no-op here.
+	d.CloseAndSweep()
+
 	// Mark as invalid first to prevent new operations
 	if d.valid != nil {
 		d.valid.Store(false)
 	}
-	// Closed is recorded once Destroy has finished the HAL teardown (or the
-	// no-HAL path); every earlier return through Destroy belongs to a device
-	// whose HAL device is already gone.
-	defer d.markClosed()
 
-	untrackResource(uintptr(unsafe.Pointer(d))) //nolint:gosec // debug tracking uses pointer as unique ID
-
-	d.waitCreations()
-
-	// Release the stencil blit resources first: their pipelines and layouts
-	// defer their destruction into the destroy queue, which FlushAll below
-	// runs while the HAL device is still alive.
-	d.disposeStencilBlit()
-
-	// Flush all deferred resource destructions before destroying the device.
-	// At this point the GPU should be idle (caller should have called WaitIdle
-	// or equivalent), so all deferred destroys are safe to execute.
-	if d.destroyQueue != nil {
-		d.destroyQueue.FlushAll()
-	}
-
-	// Dispose indirect validation resources before destroying the HAL device.
-	// These are internal GPU resources (shader, pipeline, buffers) that must
-	// be freed while the HAL device is still alive.
-	// Matches Rust wgpu-core device/resource.rs:306-308.
-	if d.indirectValidation != nil {
-		d.indirectValidation.Dispose()
-		d.indirectValidation = nil
-	}
-
-	if d.snatchLock == nil || d.raw == nil {
+	if d.snatchLock == nil || d.raw == nil || !d.HasHAL() {
+		d.markClosed()
 		return
 	}
 
 	// Acquire exclusive lock for destruction
 	guard := d.snatchLock.Write()
-	defer guard.Release()
-
-	// Snatch the HAL device
 	halDevice := d.raw.Snatch(guard)
-	if halDevice == nil {
-		// Already destroyed
-		return
+	if halDevice != nil {
+		// Destroy the HAL device
+		(*halDevice).Destroy()
 	}
-
-	// Destroy the HAL device
-	(*halDevice).Destroy()
+	guard.Release()
+	d.markClosed()
 }
 
 // checkValid returns an error if the device is not valid.
@@ -891,6 +862,20 @@ func (b *Buffer) TrackingData() *track.TrackingData {
 // is returned to the allocator for reuse (the next buffer created with it
 // overwrites the device-tracker slot, see NewBuffer).
 func (b *Buffer) Destroy() {
+	b.DestroyHAL()
+}
+
+// DestroyChildHAL implements ChildDestroyer for the registry: the buffer's
+// core state performs the actual HAL destroy when claimed.
+func (b *Buffer) DestroyChildHAL() {
+	b.DestroyHAL()
+}
+
+// DestroyHAL performs the buffer's HAL and tracker destruction without a
+// registry claim. The registry's destroy hook calls it after claiming the
+// child; unregistered callers (tests, legacy paths) call Destroy, which
+// delegates here.
+func (b *Buffer) DestroyHAL() {
 	if b.trackingData != nil {
 		b.trackingData.Release()
 	}
@@ -1879,6 +1864,14 @@ type Surface struct {
 
 	// mu protects state transitions.
 	mu sync.Mutex
+
+	// viewGate orders surface texture-view operations (creation and Release)
+	// against surface teardown. View creation and Release take the read side;
+	// surface Configure/Unconfigure/Release take the write side before
+	// sweeping the surface's registered views and tearing down the swapchain.
+	// Lock order: viewGate → mu and viewGate → device registry.mu; never take
+	// viewGate while holding mu or the registry lock.
+	viewGate sync.RWMutex
 }
 
 // NewSurface creates a core Surface wrapping a HAL surface.

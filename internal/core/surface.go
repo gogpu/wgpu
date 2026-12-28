@@ -36,6 +36,39 @@ var (
 	ErrSurfaceNilConfig = errors.New("core: surface configuration must not be nil")
 )
 
+// LockViewTeardown takes the write side of the surface view gate. Surface
+// Configure, Unconfigure and Release hold it while they sweep registered views
+// and tear the swapchain down, so no view creation or view Release interleaves
+// with the swapchain teardown. Lock order: viewGate → Surface.mu and
+// viewGate → device registry.mu.
+func (s *Surface) LockViewTeardown() {
+	if s != nil {
+		s.viewGate.Lock()
+	}
+}
+
+// UnlockViewTeardown releases the write side of the surface view gate.
+func (s *Surface) UnlockViewTeardown() {
+	if s != nil {
+		s.viewGate.Unlock()
+	}
+}
+
+// LockViewOp takes the read side of the surface view gate for a surface view
+// creation or release operation.
+func (s *Surface) LockViewOp() {
+	if s != nil {
+		s.viewGate.RLock()
+	}
+}
+
+// UnlockViewOp releases the read side of the surface view gate.
+func (s *Surface) UnlockViewOp() {
+	if s != nil {
+		s.viewGate.RUnlock()
+	}
+}
+
 // Configure configures the surface with the given device and settings.
 //
 // The surface must not have an acquired texture. If the surface is already

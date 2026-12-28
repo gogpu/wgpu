@@ -34,6 +34,63 @@ type Buffer struct {
 	// pointer would make the Buffer reachable from the cleanup arg, preventing
 	// GC collection and causing the cleanup to never fire.
 	released *atomic.Bool
+	// child is the device registry handle when the buffer was created through
+	// the device; the zero value for unregistered buffers.
+	child core.ChildHandle
+}
+
+// SetChildHandle stores the registry handle the device registered the buffer
+// under.
+func (b *Buffer) SetChildHandle(h core.ChildHandle) {
+	if b != nil {
+		b.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered buffer.
+func (b *Buffer) ChildHandle() core.ChildHandle {
+	if b == nil {
+		return core.ChildHandle{}
+	}
+	return b.child
+}
+
+// SettleChild marks the buffer released and stops its GC cleanup. It is
+// idempotent; the device sweep calls it before DestroyChildHAL.
+func (b *Buffer) SettleChild() {
+	if b == nil || b.released == nil {
+		return
+	}
+	if !b.released.Swap(true) {
+		b.cleanup.Stop()
+	}
+}
+
+// DestroyChildHAL performs the buffer's actual HAL destruction and tracker
+// cleanup after the registry claimed it.
+func (b *Buffer) DestroyChildHAL() {
+	if b == nil || b.core == nil {
+		return
+	}
+	b.core.DestroyHAL()
+}
+
+// ReleasedFlag returns the buffer's released flag for the device registry.
+func (b *Buffer) ReleasedFlag() *atomic.Bool {
+	if b == nil {
+		return nil
+	}
+	return b.released
+}
+
+// ChildDestroyer returns the core buffer state as the registry's destroyer,
+// so the registry never holds the GC-cleaned wrapper.
+func (b *Buffer) ChildDestroyer() core.ChildDestroyer {
+	if b == nil || b.core == nil {
+		return nil
+	}
+	return b.core
 }
 
 // Size returns the buffer size in bytes.
@@ -176,7 +233,15 @@ func (b *Buffer) MapAsync(mode MapMode, offset, size uint64) (*MapPending, error
 	if b.device != nil {
 		subIdx = b.device.LastSubmissionIndex()
 	}
-	b.core.Device().RegisterPendingMap(subIdx, b.core)
+	if testHookAfterBeginMap != nil {
+		testHookAfterBeginMap()
+	}
+	if dev := b.core.Device(); dev == nil || !dev.RegisterPendingMap(subIdx, b.core) {
+		// The device entered Closing/Closed before registration: the buffer
+		// was or will be swept and must not be appended after the final
+		// pending-map abort. MarkDestroyed wakes the waiter idempotently.
+		b.core.MarkDestroyed()
+	}
 	return acquireMapPending(b, b.core.Waiter()), nil
 }
 

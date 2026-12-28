@@ -428,6 +428,22 @@ func (d *Device) WaitIdle() error {
 }
 
 // Release releases the device and all associated resources.
+//
+// It is idempotent and has no error return, like WebGPU's GPUDevice.destroy().
+// Release drains GPU work, discards unsubmitted work and flushes deferred
+// destructions, then tears down every live child resource still registered
+// with the device in dependency order (bind groups and acceleration
+// structures before the views, samplers, layouts and pipelines they use;
+// textures before buffers) while the backend device is still alive. A child
+// the application forgot to release is destroyed by this sweep; a later
+// Release of that child is a no-op and never touches the destroyed backend
+// device. The device then disposes its internal resources and the backend
+// device itself; handles held after Release are invalid.
+//
+// Resources not created through the device are not in its registry: a
+// detached texture (wgputest.NewDetachedTexture) and a caller-owned object
+// wrapped around an external backend handle must be released by their owner
+// before the device.
 func (d *Device) Release() {
 	if d == nil {
 		return

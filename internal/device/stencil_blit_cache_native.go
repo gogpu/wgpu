@@ -100,11 +100,11 @@ func (d *Device) buildStencilBlitEntry(key stencilblit.Key) (*stencilBlitEntry, 
 
 func (d *Device) fillStencilBlitEntry(e *stencilBlitEntry, key stencilblit.Key, src string) error {
 	var err error
-	e.module, err = d.CreateShaderModule(&hal.ShaderModuleDescriptor{Label: stencilBlitLabel, Source: hal.ShaderSource{WGSL: src}})
+	e.module, err = d.createShaderModule(&hal.ShaderModuleDescriptor{Label: stencilBlitLabel, Source: hal.ShaderSource{WGSL: src}}, false)
 	if err != nil {
 		return fmt.Errorf("shader module: %w", err)
 	}
-	e.bgl, err = d.CreateBindGroupLayout(&hal.BindGroupLayoutDescriptor{
+	e.bgl, err = d.createBindGroupLayout(&hal.BindGroupLayoutDescriptor{
 		Label: stencilBlitLabel,
 		Entries: []gputypes.BindGroupLayoutEntry{
 			{
@@ -124,13 +124,13 @@ func (d *Device) fillStencilBlitEntry(e *stencilBlitEntry, key stencilblit.Key, 
 				},
 			},
 		},
-	})
+	}, false)
 	if err != nil {
 		return fmt.Errorf("bind group layout: %w", err)
 	}
-	e.layout, err = d.CreatePipelineLayout(&hal.PipelineLayoutDescriptor{
+	e.layout, err = d.createPipelineLayout(&hal.PipelineLayoutDescriptor{
 		Label: stencilBlitLabel,
-	}, []*resource.BindGroupLayout{e.bgl})
+	}, []*resource.BindGroupLayout{e.bgl}, false)
 	if err != nil {
 		return fmt.Errorf("pipeline layout: %w", err)
 	}
@@ -176,7 +176,7 @@ func (d *Device) createStencilBlitPipeline(e *stencilBlitEntry, format gputypes.
 		FragmentModule: e.module,
 		HasFragment:    true,
 	}
-	p, err := d.CreateRenderPipeline(halDesc, extras)
+	p, err := d.createRenderPipeline(halDesc, extras, false)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline %s: %w", entry, err)
 	}

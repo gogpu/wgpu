@@ -34,6 +34,7 @@ func (b *Buffer) Label() string { return b.impl.Label() }
 
 // Release drops the application's ownership reference to the buffer; see the
 // implementation's documentation for the refcount-driven destruction contract.
+// After Device.Release has torn the device down, a later Release is a no-op.
 func (b *Buffer) Release() {
 	if b.impl == nil {
 		return
