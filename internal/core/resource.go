@@ -108,6 +108,13 @@ type Device struct {
 	// This is nil for devices created via the ID-based API without HAL.
 	snatchLock *SnatchLock
 
+	// lifecycle coordinates child creation with device teardown: creations
+	// enter the barrier before their HAL call and either commit or are
+	// rejected when the device is closing. A pointer so value copies of the
+	// legacy ID-based Hub API share the same state; nil on devices built by
+	// the legacy API.
+	lifecycle *deviceLifecycle
+
 	// trackerIndices manages tracker indices per resource type.
 	// This is nil for devices created via the ID-based API without HAL.
 	trackerIndices *TrackerIndexAllocators
@@ -232,6 +239,7 @@ func NewDevice(
 		raw:            NewSnatchable(halDevice),
 		adapter:        adapter,
 		snatchLock:     NewSnatchLock(),
+		lifecycle:      newDeviceLifecycle(),
 		trackerIndices: NewTrackerIndexAllocators(),
 		destroyQueue:   NewDestroyQueue(),
 		tracker:        NewDeviceTracker(),
@@ -324,12 +332,23 @@ func (d *Device) SnatchLock() *SnatchLock {
 // If the device has no HAL integration (ID-based API only), this only
 // marks the device as invalid.
 func (d *Device) Destroy() {
+	// Enter Closing before marking the device invalid: an in-flight child
+	// creation that finishes its HAL call from now on is rejected and destroys
+	// its object on the still-alive HAL device, which Destroy waits for before
+	// it proceeds to the HAL teardown.
+	d.markClosing()
 	// Mark as invalid first to prevent new operations
 	if d.valid != nil {
 		d.valid.Store(false)
 	}
+	// Closed is recorded once Destroy has finished the HAL teardown (or the
+	// no-HAL path); every earlier return through Destroy belongs to a device
+	// whose HAL device is already gone.
+	defer d.markClosed()
 
 	untrackResource(uintptr(unsafe.Pointer(d))) //nolint:gosec // debug tracking uses pointer as unique ID
+
+	d.waitCreations()
 
 	// Release the stencil blit resources first: their pipelines and layouts
 	// defer their destruction into the destroy queue, which FlushAll below
@@ -889,20 +908,22 @@ func (b *Buffer) Destroy() {
 		return
 	}
 
-	// First, get the HAL device reference while holding a read lock.
-	// This must be done before acquiring the exclusive lock.
-	readGuard := b.device.SnatchLock().Read()
-	halDevice := b.device.Raw(readGuard)
-	readGuard.Release()
-
-	if halDevice == nil {
-		// Device already destroyed, can't destroy buffer properly
-		return
+	if testHookBeforeChildDestroyLock != nil {
+		testHookBeforeChildDestroyLock()
 	}
 
-	// Now acquire exclusive lock for the actual destruction
+	// Acquire the exclusive lock first and look the HAL device up under it:
+	// Device.Destroy snatches the device under the same lock, so a non-nil
+	// result keeps the device alive until the buffer destroy completes. A
+	// read-then-write sequence let Device.Destroy run in between and call
+	// DestroyBuffer on a destroyed HAL device.
 	exclusiveGuard := b.device.SnatchLock().Write()
 	defer exclusiveGuard.Release()
+
+	halDevice := b.device.RawUnderExclusive(exclusiveGuard)
+	if halDevice == nil {
+		return
+	}
 
 	// Snatch the HAL buffer
 	halBuffer := b.raw.Snatch(exclusiveGuard)

@@ -43,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows of one image otherwise — each with its own staging buffer and copy; a single aligned row larger than a
   staging buffer returns an error instead of copying short.
 
+- **Device: a resource creation racing `Device.Release` is rejected and its HAL object destroyed on the live
+  device** (#473). Resource creations now enter a per-device creation barrier before their HAL call and commit
+  atomically with the device's close state; a creation that loses the race returns the released error instead of a
+  live handle, and the device waits for its cleanup before destroying the HAL device. Core child destroys also
+  look up the HAL device under the exclusive snatch lock, closing the window in which `Device.Destroy` could
+  destroy the device between a child's read check and its HAL destroy. `Device.Release` logs a failed `WaitIdle` at
+  error level instead of discarding it.
+
 ## [0.35.15] - 2026-12-20
 
 ### Changed
