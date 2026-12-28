@@ -29,7 +29,8 @@ func (t *Texture) Format() gputypes.TextureFormat {
 }
 
 // Release drops the application's reference to the texture; the HAL texture is
-// destroyed once nothing references it any more. A zero-value Texture has no
+// destroyed once nothing references it any more. After Device.Release has torn
+// the device down, a later Release is a no-op. A zero-value Texture has no
 // implementation and Release is a no-op, as it was before the move.
 func (t *Texture) Release() {
 	if t.impl == nil {
@@ -58,7 +59,8 @@ func (v *TextureView) Texture() *Texture {
 	return wrapper
 }
 
-// Release drops the application's reference to the texture view.
+// Release drops the application's reference to the texture view. After
+// Device.Release has torn the device down, a later Release is a no-op.
 func (v *TextureView) Release() {
 	if v.impl == nil {
 		return

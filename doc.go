@@ -19,6 +19,13 @@
 // Resources are reference-counted internally. Release is idempotent; methods
 // on a released resource that return an error report ErrReleased.
 //
+// Device.Release also tears down every live child resource still registered
+// with the device, in dependency order, before it destroys the backend
+// device. A later Release of such a child is a no-op and never touches the
+// destroyed device. Detached resources (wgputest.NewDetachedTexture) and
+// caller-owned objects wrapped around external backend handles are not owned
+// by a device and are released by their owner.
+//
 // # Error Scopes
 //
 // Device.PushErrorScope and Device.PopErrorScope implement the WebGPU error

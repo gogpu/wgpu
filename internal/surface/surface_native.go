@@ -712,8 +712,13 @@ func (st *SurfaceTexture) CreateView(desc *TextureViewDescriptor) (*resource.Tex
 		}
 	}
 
+	coreDev := st.device.Core()
+	if coreDev == nil || !coreDev.BeginChildCreation() {
+		return nil, core.ErrReleased
+	}
 	halView, err := halDevice.CreateTextureView(st.hal, halDesc)
 	if err != nil {
+		coreDev.EndChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create surface texture view: %w", err)
 	}
 
@@ -737,5 +742,18 @@ func (st *SurfaceTexture) CreateView(desc *TextureViewDescriptor) (*resource.Tex
 		init.Format = halDesc.Format
 		init.Aspect = halDesc.Aspect
 	}
-	return resource.NewTextureView(init), nil
+	view := resource.NewTextureView(init)
+	label := ""
+	if desc != nil {
+		label = desc.Label
+	}
+	handle, ok := coreDev.CommitChildCreation(core.ChildKindTextureView, label, view.ReleasedFlag(), view.ChildDestroyer())
+	if !ok {
+		view.SettleChild()
+		view.DestroyChildHAL()
+		coreDev.EndChildCreation()
+		return nil, core.ErrReleased
+	}
+	view.SetChildHandle(handle)
+	return view, nil
 }

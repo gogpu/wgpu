@@ -137,6 +137,65 @@ func HALDevice(device any) any {
 	return f(device)
 }
 
+// SurvivorKind mirrors the device registry's child-kind values for the public
+// wgputest.SurvivorKind. Zero is not a kind; values start at 1 and are never
+// renumbered.
+type SurvivorKind uint8
+
+const (
+	SurvivorBuffer SurvivorKind = iota + 1
+	SurvivorTexture
+	SurvivorTextureView
+	SurvivorSampler
+	SurvivorBindGroup
+	SurvivorBindGroupLayout
+	SurvivorPipelineLayout
+	SurvivorShaderModule
+	SurvivorRenderPipeline
+	SurvivorComputePipeline
+	SurvivorQuerySet
+	SurvivorFence
+	SurvivorBlas
+	SurvivorTlas
+)
+
+// Survivor is the bridge form of one torn-down resource: kind plus the
+// descriptor label, no pointers.
+type Survivor struct {
+	Kind  SurvivorKind
+	Label string
+}
+
+// SurvivorsAccessor reports the survivors a *wgpu.Device's Release sweep tore
+// down, as a copy. It is registered by the root package in native builds and
+// returns nil when the value is not a device, the device has not been
+// released, the sweep found none, or the build registers no accessor.
+type SurvivorsAccessor func(device any) []Survivor
+
+var (
+	survivorsMu       sync.RWMutex
+	survivorsAccessor SurvivorsAccessor
+)
+
+// RegisterSurvivorsAccessor installs the accessor. Root calls it from init in
+// the native build; other builds leave it nil.
+func RegisterSurvivorsAccessor(f SurvivorsAccessor) {
+	survivorsMu.Lock()
+	survivorsAccessor = f
+	survivorsMu.Unlock()
+}
+
+// Survivors calls the registered accessor, or returns nil.
+func Survivors(device any) []Survivor {
+	survivorsMu.RLock()
+	f := survivorsAccessor
+	survivorsMu.RUnlock()
+	if f == nil {
+		return nil
+	}
+	return f(device)
+}
+
 // DeviceFromHALFactory wraps a HAL device and queue (passed as any) in a
 // *wgpu.Device. It is the in-module test seam for tests that open a HAL
 // backend directly; it replaced the public NewDeviceFromHAL (ADR-070 §15).

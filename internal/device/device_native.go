@@ -142,6 +142,16 @@ func orZero(d *Device) *Device {
 	return d
 }
 
+// testHookAfterBeginChildCreation is a package test seam called after a child
+// creation entered the barrier and before its HAL create call. Tests pause
+// there to interleave Device.Release; nil in production.
+var testHookAfterBeginChildCreation func()
+
+// testHookBeforeCommitChild is a package test seam called after a child's HAL
+// object and wrapper exist and before the creation barrier commits/registers
+// it. Tests pause there to interleave Device.Release; nil in production.
+var testHookBeforeCommitChild func()
+
 // beginChildCreation enters the device's creation barrier before a child's HAL
 // create call. It returns false when the device has been released or is
 // closing, so the creation never reaches a HAL device being torn down.
@@ -149,19 +159,49 @@ func (d *Device) beginChildCreation() bool {
 	if d.core == nil || d.released.Load() {
 		return false
 	}
-	return d.core.BeginChildCreation()
-}
-
-// commitChildCreation completes a child creation entered with
-// beginChildCreation. When it returns false the device began closing while
-// the HAL call ran: the caller must destroy the just-created HAL object while
-// the device is still alive (the creation is still counted in flight) and
-// then call endChildCreation.
-func (d *Device) commitChildCreation() bool {
-	if d.released.Load() {
+	if !d.core.BeginChildCreation() {
 		return false
 	}
-	return d.core.CommitChildCreation()
+	if testHookAfterBeginChildCreation != nil {
+		testHookAfterBeginChildCreation()
+	}
+	return true
+}
+
+// commitChildCreation registers a created child with hooks (when non-nil) and
+// ends its creation barrier when the device is still open. It returns the
+// child's registry handle and true. When it returns false the device began
+// closing while the HAL call ran: the caller must settle and destroy the
+// just-created object while the device is still alive (the creation is still
+// counted in flight) and then call endChildCreation.
+// teardownProvider is implemented by every child wrapper: ReleasedFlag is the
+// flag the registry settles, and ChildDestroyer is the wrapper-independent
+// object that destroys the child's HAL state. The wrapper reference is used
+// only for this call, never stored in the registry.
+type teardownProvider interface {
+	ReleasedFlag() *atomic.Bool
+	ChildDestroyer() core.ChildDestroyer
+}
+
+func (d *Device) commitChildCreation(kind core.ChildKind, label string, child teardownProvider) (core.ChildHandle, bool) {
+	if testHookBeforeCommitChild != nil {
+		testHookBeforeCommitChild()
+	}
+	if d.released.Load() {
+		return core.ChildHandle{}, false
+	}
+	if child == nil {
+		return d.core.CommitChildCreation(kind, label, nil, nil)
+	}
+	return d.core.CommitChildCreation(kind, label, child.ReleasedFlag(), child.ChildDestroyer())
+}
+
+// commitUnregisteredChildCreation ends the creation barrier for an internal
+// device-owned resource that is not registered: it is disposed by the device
+// itself (disposeStencilBlit / indirect validation), not by the public sweep.
+func (d *Device) commitUnregisteredChildCreation(kind core.ChildKind, label string) bool {
+	_, ok := d.commitChildCreation(kind, label, nil)
+	return ok
 }
 
 // endChildCreation ends a child creation that produced no accepted child:
@@ -281,21 +321,27 @@ func (d *Device) CreateBuffer(halDesc *hal.BufferDescriptor) (*resource.Buffer, 
 		d.endChildCreation()
 		return nil, err
 	}
-	if !d.commitChildCreation() {
-		coreBuffer.Destroy()
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
 
 	// Initialize ResourceRef with onZero callback for refcount-driven destruction.
 	// When the last reference drops (either from explicit Release or Phase 2
-	// Triage after GPU completion), onZero fires and HAL-destroys the buffer.
-	// This matches Rust wgpu's Arc<Buffer> Drop behavior.
-	coreBuffer.Ref = core.NewResourceRef("Buffer:"+halDesc.Label, func() {
-		coreBuffer.Destroy()
-	})
+	// Triage after GPU completion), onZero fires and claims the buffer through
+	// the device registry. The callback is installed after the registry commits
+	// so it captures the immutable handle rather than a shared heap variable.
+	bufRef := core.NewResourceRef("Buffer:"+halDesc.Label, nil)
+	coreBuffer.Ref = bufRef
 
 	buf := resource.NewBuffer(coreBuffer, d)
+	committed, ok := d.commitChildCreation(core.ChildKindBuffer, halDesc.Label, buf)
+	if !ok {
+		buf.SettleChild()
+		buf.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	bufRef.SetOnZero(func() {
+		d.core.DestroyChild(committed, false, 0, "Buffer")
+	})
+	buf.SetChildHandle(committed)
 
 	if d.test != nil {
 		d.test.BufferCreated(halDesc.Label, halDesc.Size, halDesc.Usage)
@@ -346,11 +392,6 @@ func (d *Device) CreateTexture(halDesc *hal.TextureDescriptor) (*resource.Textur
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create texture: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyTexture(halTexture)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
 
 	// Create core.Texture for TrackerIndex allocation. This enables submit-time
 	// barrier injection: the TrackerIndex is used by populateTextureScope to
@@ -368,27 +409,26 @@ func (d *Device) CreateTexture(halDesc *hal.TextureDescriptor) (*resource.Textur
 	// The application holds the first reference; bind groups, command
 	// encoders and queue writes clone it. The texture is destroyed when the
 	// last one drops, as Rust wgpu-core's Arc<Texture>.
-	td := coreTexture.TrackingData()
-	coreTexture.Ref = core.NewResourceRef("Texture:"+halDesc.Label, func() {
-		d.destroyTextureDeferred(halTexture, td)
+	texRef := core.NewResourceRef("Texture:"+halDesc.Label, nil)
+	coreTexture.Ref = texRef
+
+	tex := resource.NewTexture(halTexture, d, halDesc.Format, copyViewFormats(halDesc.ViewFormats), coreTexture)
+	committed, ok := d.commitChildCreation(core.ChildKindTexture, halDesc.Label, tex)
+	if !ok {
+		tex.SettleChild()
+		tex.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	texRef.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "Texture")
 	})
+	tex.SetChildHandle(committed)
 
 	if d.test != nil {
 		d.test.TextureCreated(halDesc.Label)
 	}
-	return resource.NewTexture(halTexture, d, halDesc.Format, copyViewFormats(halDesc.ViewFormats), coreTexture), nil
-}
-
-// destroyTextureDeferred destroys a HAL texture once the GPU has completed the
-// last submission so far.
-func (d *Device) destroyTextureDeferred(halTex hal.Texture, td *track.TrackingData) {
-	core.DestroyTextureDeferred(d, halTex, td)
-}
-
-// destroyTextureViewDeferred destroys a HAL texture view once the GPU has
-// completed the last submission so far.
-func (d *Device) destroyTextureViewDeferred(halView hal.TextureView) {
-	core.DestroyTextureViewDeferred(d, halView)
+	return tex, nil
 }
 
 // copyViewFormats copies TextureDescriptor.ViewFormats, so a later change to
@@ -516,37 +556,24 @@ func (d *Device) CreateTextureView(texture *resource.Texture, halDesc *hal.Textu
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create texture view: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyTextureView(halView)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
 
 	// The view holds its texture's reference until its last owner drops it, as
 	// Rust wgpu-core's TextureView holds an Arc of its parent. Surface textures
-	// are borrowed and have no reference to hold.
-	var textureRef *core.ResourceRef
+	// are borrowed and have no reference to hold. Clone under the creation
+	// barrier so a sweep cannot destroy the view before the clone exists.
 	if texture.Surface() == nil {
-		textureRef = texture.Ref()
+		if textureRef := texture.Ref(); textureRef != nil {
+			textureRef.Clone()
+		}
 	}
-	if textureRef != nil {
-		textureRef.Clone()
-	}
-	if d.test != nil {
-		d.test.TextureViewCreated(halDesc.Label)
-	}
-	return resource.NewTextureView(&resource.TextureViewInit{
-		HAL:          halView,
-		Device:       d,
-		Parent:       texture,
-		Surface:      texture.Surface(),
-		SurfaceLease: texture.SurfaceLease(),
-		Ref: core.NewResourceRef("TextureView:"+halDesc.Label, func() {
-			d.destroyTextureViewDeferred(halView)
-			if textureRef != nil {
-				textureRef.Drop()
-			}
-		}),
+	viewRef := core.NewResourceRef("TextureView:"+halDesc.Label, nil)
+	view := resource.NewTextureView(&resource.TextureViewInit{
+		HAL:             halView,
+		Device:          d,
+		Parent:          texture,
+		Surface:         texture.Surface(),
+		SurfaceLease:    texture.SurfaceLease(),
+		Ref:             viewRef,
 		Dimension:       halDesc.Dimension,
 		BaseMipLevel:    halDesc.BaseMipLevel,
 		BaseArrayLayer:  halDesc.BaseArrayLayer,
@@ -554,7 +581,22 @@ func (d *Device) CreateTextureView(texture *resource.Texture, halDesc *hal.Textu
 		MipLevelCount:   halDesc.MipLevelCount,
 		Format:          halDesc.Format,
 		Aspect:          halDesc.Aspect,
-	}), nil
+	})
+	committed, ok := d.commitChildCreation(core.ChildKindTextureView, halDesc.Label, view)
+	if !ok {
+		view.SettleChild()
+		view.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	viewRef.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "TextureView")
+	})
+	view.SetChildHandle(committed)
+	if d.test != nil {
+		d.test.TextureViewCreated(halDesc.Label)
+	}
+	return view, nil
 }
 
 // CreateSampler creates a texture sampler from an already-converted descriptor.
@@ -585,19 +627,33 @@ func (d *Device) CreateSampler(halDesc *hal.SamplerDescriptor) (*resource.Sample
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create sampler: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroySampler(halSampler)
+	samplerRef := core.NewResourceRef("Sampler:"+halDesc.Label, nil)
+	sampler := resource.NewSampler(halSampler, d, samplerRef, halDesc.MagFilter, halDesc.MinFilter, halDesc.MipmapFilter)
+	committed, ok := d.commitChildCreation(core.ChildKindSampler, halDesc.Label, sampler)
+	if !ok {
+		sampler.SettleChild()
+		sampler.DestroyChildHAL()
 		d.endChildCreation()
 		return nil, core.ErrReleased
 	}
-
-	return resource.NewSampler(halSampler, d, newSamplerRef(d, halDevice, halSampler, halDesc.Label), halDesc.MagFilter, halDesc.MinFilter, halDesc.MipmapFilter), nil
+	samplerRef.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "Sampler")
+	})
+	sampler.SetChildHandle(committed)
+	return sampler, nil
 }
 
 // CreateShaderModule creates a shader module from an already-converted
 // descriptor. core.ValidateShaderModuleDescriptor fills the descriptor's IR and
 // Info, which the module keeps for pipeline introspection.
 func (d *Device) CreateShaderModule(halDesc *hal.ShaderModuleDescriptor) (*resource.ShaderModule, error) {
+	return d.createShaderModule(halDesc, true)
+}
+
+// createShaderModule is CreateShaderModule with the registration choice: the
+// internal stencil-blit cache passes register=false, because its resources
+// are owned and disposed by the device itself (D4 structural exclusion).
+func (d *Device) createShaderModule(halDesc *hal.ShaderModuleDescriptor, register bool) (*resource.ShaderModule, error) {
 	d = orZero(d)
 	if d.released.Load() {
 		return nil, core.ErrReleased
@@ -623,11 +679,6 @@ func (d *Device) CreateShaderModule(halDesc *hal.ShaderModuleDescriptor) (*resou
 		d.endChildCreation()
 		return nil, &core.CreateShaderModuleError{Kind: core.CreateShaderModuleErrorHAL, Label: halDesc.Label, HALError: err}
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyShaderModule(halModule)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
 
 	// Keep the IR core validated for pipeline introspection, as Rust
 	// wgpu-core keeps the naga module and its info on the ShaderModule for
@@ -636,11 +687,35 @@ func (d *Device) CreateShaderModule(halDesc *hal.ShaderModuleDescriptor) (*resou
 	if halDesc.IR == nil && len(halDesc.Source.SPIRV) > 0 {
 		module.ArmSPIRVWorkgroups(halDesc.Source.SPIRV)
 	}
+	if !register {
+		if !d.commitUnregisteredChildCreation(core.ChildKindShaderModule, halDesc.Label) {
+			module.SettleChild()
+			module.DestroyChildHAL()
+			d.endChildCreation()
+			return nil, core.ErrReleased
+		}
+		return module, nil
+	}
+	committed, ok := d.commitChildCreation(core.ChildKindShaderModule, halDesc.Label, module)
+	if !ok {
+		module.SettleChild()
+		module.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	module.SetChildHandle(committed)
 	return module, nil
 }
 
 // CreateBindGroupLayout creates a bind group layout.
 func (d *Device) CreateBindGroupLayout(halDesc *hal.BindGroupLayoutDescriptor) (*resource.BindGroupLayout, error) {
+	return d.createBindGroupLayout(halDesc, true)
+}
+
+// createBindGroupLayout is CreateBindGroupLayout with the registration choice:
+// the internal stencil-blit cache passes register=false (D4 structural
+// exclusion).
+func (d *Device) createBindGroupLayout(halDesc *hal.BindGroupLayoutDescriptor, register bool) (*resource.BindGroupLayout, error) {
 	d = orZero(d)
 	if d.released.Load() {
 		return nil, core.ErrReleased
@@ -669,24 +744,43 @@ func (d *Device) CreateBindGroupLayout(halDesc *hal.BindGroupLayoutDescriptor) (
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create bind group layout: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyBindGroupLayout(halLayout)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
 
 	// Store a defensive copy of entries for entry-by-entry compatibility checks.
 	// This matches Rust wgpu-core's pattern where binder compares layouts by entries.
 	entriesCopy := make([]gputypes.BindGroupLayoutEntry, len(halDesc.Entries))
 	copy(entriesCopy, halDesc.Entries)
-
-	return resource.NewBindGroupLayout(halLayout, d, entriesCopy), nil
+	layout := resource.NewBindGroupLayout(halLayout, d, entriesCopy)
+	if !register {
+		if !d.commitUnregisteredChildCreation(core.ChildKindBindGroupLayout, halDesc.Label) {
+			layout.SettleChild()
+			layout.DestroyChildHAL()
+			d.endChildCreation()
+			return nil, core.ErrReleased
+		}
+		return layout, nil
+	}
+	committed, ok := d.commitChildCreation(core.ChildKindBindGroupLayout, halDesc.Label, layout)
+	if !ok {
+		layout.SettleChild()
+		layout.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	layout.SetChildHandle(committed)
+	return layout, nil
 }
 
 // CreatePipelineLayout creates a pipeline layout. The HAL layout handles and
 // the internal handles are both derived from layouts, after the nil and released
 // checks the pre-move body performed on the public wrappers.
 func (d *Device) CreatePipelineLayout(halDesc *hal.PipelineLayoutDescriptor, layouts []*resource.BindGroupLayout) (*resource.PipelineLayout, error) {
+	return d.createPipelineLayout(halDesc, layouts, true)
+}
+
+// createPipelineLayout is CreatePipelineLayout with the registration choice:
+// the internal stencil-blit cache passes register=false (D4 structural
+// exclusion).
+func (d *Device) createPipelineLayout(halDesc *hal.PipelineLayoutDescriptor, layouts []*resource.BindGroupLayout, register bool) (*resource.PipelineLayout, error) {
 	d = orZero(d)
 	if d.released.Load() {
 		return nil, core.ErrReleased
@@ -726,11 +820,6 @@ func (d *Device) CreatePipelineLayout(halDesc *hal.PipelineLayoutDescriptor, lay
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create pipeline layout: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyPipelineLayout(halLayout)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
 
 	// Store a copy of the bind group layouts slice for binder validation.
 	bgLayouts := make([]*resource.BindGroupLayout, len(layouts))
@@ -739,7 +828,35 @@ func (d *Device) CreatePipelineLayout(halDesc *hal.PipelineLayoutDescriptor, lay
 	// Complete the handle: the count was validated against the device limit
 	// above (ValidatePipelineLayoutDescriptor), so it fits uint32.
 	bindGroupCount := uint32(len(layouts)) //nolint:gosec // G115: bounded by ValidatePipelineLayoutDescriptor (MaxBindGroups, at most 4)
-	return resource.NewPipelineLayout(halLayout, d, bindGroupCount, bgLayouts, newPipelineLayoutRef(d, halDevice, halLayout, halDesc.Label)), nil
+
+	var ref *core.ResourceRef
+	if register {
+		ref = core.NewResourceRef("PipelineLayout:"+halDesc.Label, nil)
+	} else {
+		ref = newPipelineLayoutRef(d, halDevice, halLayout, halDesc.Label)
+	}
+	pl := resource.NewPipelineLayout(halLayout, d, bindGroupCount, bgLayouts, ref)
+	if !register {
+		if !d.commitUnregisteredChildCreation(core.ChildKindPipelineLayout, halDesc.Label) {
+			pl.SettleChild()
+			pl.DestroyChildHAL()
+			d.endChildCreation()
+			return nil, core.ErrReleased
+		}
+		return pl, nil
+	}
+	committed, ok := d.commitChildCreation(core.ChildKindPipelineLayout, halDesc.Label, pl)
+	if !ok {
+		pl.SettleChild()
+		pl.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	ref.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "PipelineLayout")
+	})
+	pl.SetChildHandle(committed)
+	return pl, nil
 }
 
 // CreateBindGroup creates a bind group from the device-local descriptor: the
@@ -816,12 +933,6 @@ func (d *Device) CreateBindGroup(desc *BindGroupDescriptor) (*resource.BindGroup
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create bind group: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyBindGroup(halGroup)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
-
 	// Build late buffer binding info for layout entries with MinBindingSize == 0.
 	// Matches Rust wgpu-core's BindGroup.late_buffer_binding_infos population
 	// in Device::create_bind_group (binding_model.rs:1187-1189).
@@ -830,41 +941,39 @@ func (d *Device) CreateBindGroup(desc *BindGroupDescriptor) (*resource.BindGroup
 	// Collect buffer and texture references for submit-time validation (VAL-A6).
 	boundBuffers, boundTextures := collectBindGroupResources(desc.Entries)
 
-	// Initialize ResourceRef with onZero callback for refcount-driven destruction.
 	// The bind group keeps its texture views, their textures and its samplers
 	// alive until its HAL bind group is destroyed, as Rust wgpu-core's BindGroup
-	// holds an Arc of each (VUID-vkDestroySampler-sampler-01082).
-	halBG := halGroup
+	// holds an Arc of each (VUID-vkDestroySampler-sampler-01082). Clone under
+	// the creation barrier so a sweep cannot destroy the group before the
+	// held refs exist.
 	heldRefs := cloneBindGroupResourceRefs(desc.Entries)
-	destroy := func() {
-		halDevice.DestroyBindGroup(halBG)
-		for _, ref := range heldRefs {
-			ref.Drop()
-		}
-	}
-	bgOnZero := func() {
-		dq := d.destroyQueue()
-		if dq != nil {
-			subIdx := d.lastSubmissionIndex()
-			dq.Defer(subIdx, "BindGroup", destroy)
-		} else {
-			destroy()
-		}
-	}
-
-	return resource.NewBindGroup(&resource.BindGroupInit{
+	bgRef := core.NewResourceRef("BindGroup:"+desc.Label, nil)
+	bg := resource.NewBindGroup(&resource.BindGroupInit{
 		Label:                  desc.Label,
 		HAL:                    halGroup,
 		Device:                 d,
 		Layout:                 desc.Layout,
 		LateBufferBindingInfos: lateInfos,
 		DynamicBindings:        buildDynamicBindings(desc.Layout.Entries(), desc.Entries),
-		Ref:                    core.NewResourceRef("BindGroup:"+desc.Label, bgOnZero),
+		Ref:                    bgRef,
+		HeldRefs:               heldRefs,
 		BoundBuffers:           boundBuffers,
 		BoundTextures:          boundTextures,
 		BoundTlases:            collectBindGroupTlases(desc.Entries),
 		Usages:                 buildBindGroupUsages(desc.Layout.Entries(), desc.Entries),
-	}), nil
+	})
+	committed, ok := d.commitChildCreation(core.ChildKindBindGroup, desc.Label, bg)
+	if !ok {
+		bg.SettleChild()
+		bg.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	bgRef.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "BindGroup")
+	})
+	bg.SetChildHandle(committed)
+	return bg, nil
 }
 
 // bindGroupEntryToHAL renders one internal entry as the flat gputypes entry the
@@ -1206,21 +1315,6 @@ func buildDynamicBindings(layoutEntries []gputypes.BindGroupLayoutEntry, entries
 	return bindings
 }
 
-// newSamplerRef returns the reference count of a HAL sampler: when its last
-// owner drops it, the sampler is destroyed after the submissions in flight.
-func newSamplerRef(d core.DeviceView, halDevice hal.Device, halSampler hal.Sampler, label string) *core.ResourceRef {
-	return core.NewResourceRef("Sampler:"+label, func() {
-		dq := d.DestroyQueue()
-		if dq == nil {
-			halDevice.DestroySampler(halSampler)
-			return
-		}
-		dq.Defer(d.LastSubmissionIndex(), "Sampler", func() {
-			halDevice.DestroySampler(halSampler)
-		})
-	})
-}
-
 // newPipelineLayoutRef returns the reference count of a HAL pipeline layout:
 // when its last owner drops it, the layout is destroyed after the submissions
 // in flight (P2-CORE-022).
@@ -1240,6 +1334,13 @@ func newPipelineLayoutRef(d core.DeviceView, halDevice hal.Device, halLayout hal
 // CreateRenderPipeline creates a render pipeline. The extras carry the internal
 // handles and the fragment description the HAL descriptor cannot.
 func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, extras RenderPipelineExtras) (*pipeline.RenderPipeline, error) {
+	return d.createRenderPipeline(halDesc, extras, true)
+}
+
+// createRenderPipeline is CreateRenderPipeline with the registration choice:
+// the internal stencil-blit cache passes register=false (D4 structural
+// exclusion).
+func (d *Device) createRenderPipeline(halDesc *hal.RenderPipelineDescriptor, extras RenderPipelineExtras, register bool) (*pipeline.RenderPipeline, error) {
 	d = orZero(d)
 	if d.released.Load() {
 		return nil, core.ErrReleased
@@ -1292,12 +1393,12 @@ func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, ext
 		d.endChildCreation()
 		return nil, &core.CreateRenderPipelineError{Kind: core.CreateRenderPipelineErrorHAL, Label: halDesc.Label, HALError: err}
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyRenderPipeline(halPipeline)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
+	return d.buildRenderPipeline(halDesc, extras, register, halDevice, halPipeline)
+}
 
+// buildRenderPipeline clones the layout reference, builds the wrapper and
+// commits the creation barrier for a render pipeline whose HAL object exists.
+func (d *Device) buildRenderPipeline(halDesc *hal.RenderPipelineDescriptor, extras RenderPipelineExtras, register bool, halDevice hal.Device, halPipeline hal.RenderPipeline) (*pipeline.RenderPipeline, error) {
 	var bgCount uint32
 	var bgLayouts []*resource.BindGroupLayout
 	var layoutRef *core.ResourceRef
@@ -1305,7 +1406,8 @@ func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, ext
 		// The pipeline keeps its layout alive until its own HAL pipeline is
 		// destroyed: every later SetBindGroup passes the layout to
 		// vkCmdBindDescriptorSets. Rust wgpu-core holds an Arc<PipelineLayout>
-		// in the pipeline (pipeline.rs:496).
+		// in the pipeline (pipeline.rs:496). Clone under the creation barrier
+		// so a sweep cannot destroy the pipeline before the ref exists.
 		layoutRef = extras.Layout.Ref()
 		if layoutRef != nil {
 			layoutRef.Clone()
@@ -1334,29 +1436,15 @@ func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, ext
 	)
 
 	lateGroups := makeLateSizedBufferGroups(shaderBindingSizes, bgLayouts)
-
-	// Initialize ResourceRef with onZero callback for refcount-driven destruction.
-	// ADR-056: unified resource lifecycle.
-	halRP := halPipeline
-	rpOnZero := func() {
-		// Pipeline first, then the layout it was created from: the layout's
-		// own destruction waits for the submissions in flight.
-		destroy := func() {
-			halDevice.DestroyRenderPipeline(halRP)
-			if layoutRef != nil {
-				layoutRef.Drop()
-			}
-		}
-		dq := d.destroyQueue()
-		if dq != nil {
-			dq.Defer(d.lastSubmissionIndex(), "RenderPipeline", destroy)
-			return
-		}
-		destroy()
-	}
-
 	passContext, writesDepth, writesStencil := renderPipelineTargets(halDesc, extras)
-	return pipeline.NewRenderPipeline(&pipeline.RenderPipelineInit{
+
+	var ref *core.ResourceRef
+	if register {
+		ref = core.NewResourceRef("RenderPipeline:"+halDesc.Label, nil)
+	} else {
+		ref = d.internalRenderPipelineRef(halDesc.Label, halDevice, halPipeline, layoutRef)
+	}
+	rp := pipeline.NewRenderPipeline(&pipeline.RenderPipelineInit{
 		HAL:                   halPipeline,
 		Device:                d,
 		BindGroupCount:        bgCount,
@@ -1368,8 +1456,50 @@ func (d *Device) CreateRenderPipeline(halDesc *hal.RenderPipelineDescriptor, ext
 		PassContext:           passContext,
 		WritesDepth:           writesDepth,
 		WritesStencil:         writesStencil,
-		Ref:                   core.NewResourceRef("RenderPipeline:"+halDesc.Label, rpOnZero),
-	}), nil
+		Ref:                   ref,
+		LayoutRef:             layoutRef,
+	})
+	if !register {
+		if !d.commitUnregisteredChildCreation(core.ChildKindRenderPipeline, halDesc.Label) {
+			rp.SettleChild()
+			rp.DestroyChildHAL()
+			d.endChildCreation()
+			return nil, core.ErrReleased
+		}
+		return rp, nil
+	}
+	committed, ok := d.commitChildCreation(core.ChildKindRenderPipeline, halDesc.Label, rp)
+	if !ok {
+		rp.SettleChild()
+		rp.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	ref.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "RenderPipeline")
+	})
+	rp.SetChildHandle(committed)
+	return rp, nil
+}
+
+// internalRenderPipelineRef returns the reference of an unregistered
+// internal render pipeline (the stencil-blit cache): its deferred destroy
+// closure, since the stencil-blit cache disposes it rather than the registry.
+func (d *Device) internalRenderPipelineRef(label string, halDevice hal.Device, halPipeline hal.RenderPipeline, layoutRef *core.ResourceRef) *core.ResourceRef {
+	return core.NewResourceRef("RenderPipeline:"+label, func() {
+		destroy := func() {
+			halDevice.DestroyRenderPipeline(halPipeline)
+			if layoutRef != nil {
+				layoutRef.Drop()
+			}
+		}
+		dq := d.destroyQueue()
+		if dq != nil {
+			dq.Defer(d.lastSubmissionIndex(), "RenderPipeline", destroy)
+			return
+		}
+		destroy()
+	})
 }
 
 // validateRenderStageOverrides applies the pipeline constants of the vertex
@@ -1555,18 +1685,13 @@ func (d *Device) CreateComputePipeline(halDesc *hal.ComputePipelineDescriptor, m
 		d.endChildCreation()
 		return nil, &core.CreateComputePipelineError{Kind: core.CreateComputePipelineErrorHAL, Label: halDesc.Label, HALError: err}
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyComputePipeline(halPipeline)
-		d.endChildCreation()
-		return nil, core.ErrReleased
-	}
-
 	var bgCount uint32
 	var bgLayouts []*resource.BindGroupLayout
 	var layoutRef *core.ResourceRef
 	if layout != nil {
 		// The pipeline keeps its layout alive until its own HAL pipeline is
-		// destroyed (pipeline.rs:1155).
+		// destroyed (pipeline.rs:1155). Clone under the creation barrier so a
+		// sweep cannot destroy the pipeline before the ref exists.
 		layoutRef = layout.Ref()
 		if layoutRef != nil {
 			layoutRef.Clone()
@@ -1580,30 +1705,28 @@ func (d *Device) CreateComputePipeline(halDesc *hal.ComputePipelineDescriptor, m
 
 	lateGroups := makeLateSizedBufferGroups(shaderBindingSizes, bgLayouts)
 
-	// Initialize ResourceRef with onZero callback for refcount-driven destruction.
-	halCP := halPipeline
-	cpOnZero := func() {
-		destroy := func() {
-			halDevice.DestroyComputePipeline(halCP)
-			if layoutRef != nil {
-				layoutRef.Drop()
-			}
-		}
-		dq := d.destroyQueue()
-		if dq != nil {
-			dq.Defer(d.lastSubmissionIndex(), "ComputePipeline", destroy)
-			return
-		}
-		destroy()
-	}
-
-	return pipeline.NewComputePipeline(&pipeline.ComputePipelineInit{
+	cpRef := core.NewResourceRef("ComputePipeline:"+halDesc.Label, nil)
+	cp := pipeline.NewComputePipeline(&pipeline.ComputePipelineInit{
 		HAL:                   halPipeline,
+		Device:                d,
 		BindGroupCount:        bgCount,
 		BindGroupLayouts:      bgLayouts,
 		LateSizedBufferGroups: lateGroups,
-		Ref:                   core.NewResourceRef("ComputePipeline:"+halDesc.Label, cpOnZero),
-	}), nil
+		Ref:                   cpRef,
+		LayoutRef:             layoutRef,
+	})
+	committed, ok := d.commitChildCreation(core.ChildKindComputePipeline, halDesc.Label, cp)
+	if !ok {
+		cp.SettleChild()
+		cp.DestroyChildHAL()
+		d.endChildCreation()
+		return nil, core.ErrReleased
+	}
+	cpRef.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "ComputePipeline")
+	})
+	cp.SetChildHandle(committed)
+	return cp, nil
 }
 
 // validateComputeShader checks the compute entry point against the device
@@ -1788,13 +1911,16 @@ func (d *Device) CreateFence() (*resource.Fence, error) {
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create fence: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyFence(halFence)
+	fence := resource.NewFence(halFence, d)
+	committed, ok := d.commitChildCreation(core.ChildKindFence, "", fence)
+	if !ok {
+		fence.SettleChild()
+		fence.DestroyChildHAL()
 		d.endChildCreation()
 		return nil, core.ErrReleased
 	}
-
-	return resource.NewFence(halFence, d), nil
+	fence.SetChildHandle(committed)
+	return fence, nil
 }
 
 // CreateQuerySet creates a query set for occlusion or timestamp queries.
@@ -1824,29 +1950,22 @@ func (d *Device) CreateQuerySet(halDesc *hal.QuerySetDescriptor) (*resource.Quer
 		d.endChildCreation()
 		return nil, fmt.Errorf("wgpu: failed to create query set: %w", err)
 	}
-	if !d.commitChildCreation() {
-		halDevice.DestroyQuerySet(halQS)
+	coreQS := core.NewQuerySet(halQS, d.core, halDesc.Type, halDesc.Count, halDesc.Label)
+	qsRef := core.NewResourceRef("QuerySet:"+halDesc.Label, nil)
+	coreQS.Ref = qsRef
+	qs := resource.NewQuerySet(coreQS, d)
+	committed, ok := d.commitChildCreation(core.ChildKindQuerySet, halDesc.Label, qs)
+	if !ok {
+		qs.SettleChild()
+		qs.DestroyChildHAL()
 		d.endChildCreation()
 		return nil, core.ErrReleased
 	}
-
-	coreQS := core.NewQuerySet(halQS, d.core, halDesc.Type, halDesc.Count, halDesc.Label)
-	coreQS.Ref = newQuerySetRef(d, coreQS, halDesc.Label)
-	return resource.NewQuerySet(coreQS, d), nil
-}
-
-// newQuerySetRef returns the reference count of a HAL query set: when its last
-// owner drops it, the set is destroyed after the submissions in flight
-// (P1-CORE-021, Rust wgpu-core's QuerySet is held by an Arc).
-func newQuerySetRef(d *Device, coreQS *core.QuerySet, label string) *core.ResourceRef {
-	return core.NewResourceRef("QuerySet:"+label, func() {
-		dq := d.destroyQueue()
-		if dq == nil {
-			coreQS.Destroy()
-			return
-		}
-		dq.Defer(d.lastSubmissionIndex(), "QuerySet", coreQS.Destroy)
+	qsRef.SetOnZero(func() {
+		d.core.DestroyChild(committed, true, d.lastSubmissionIndex(), "QuerySet")
 	})
+	qs.SetChildHandle(committed)
+	return qs, nil
 }
 
 // ResetFence resets a fence to the unsignaled state.
@@ -2048,8 +2167,16 @@ func (d *Device) Release() {
 		d.cmdEncoderPool = nil
 	}
 
-	// Step 5: Destroy core + HAL device.
-	d.core.Destroy()
+	// Step 5: Enter Closing, wait for in-flight creations/destroys, sweep the
+	// remaining live public children in dependency order, dispose internal
+	// device-owned resources and close the DestroyQueue while the HAL device
+	// is still alive. core.Device.Destroy then takes the snatch write lock and
+	// destroys the HAL device (direct core callers run the same sweep
+	// idempotently inside Destroy).
+	if d.core != nil {
+		d.core.CloseAndSweep()
+		d.core.Destroy()
+	}
 	for _, s := range configuredSurfaces {
 		s.RetireDevice(d.core)
 	}

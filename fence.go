@@ -17,5 +17,6 @@ type Fence struct {
 	impl *resource.Fence
 }
 
-// Release destroys the fence.
+// Release destroys the fence. After Device.Release has torn the device down,
+// a later Release is a no-op.
 func (f *Fence) Release() { f.impl.Release() }

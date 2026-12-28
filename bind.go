@@ -17,7 +17,8 @@ type BindGroupLayout struct {
 	impl *resource.BindGroupLayout
 }
 
-// Release destroys the bind group layout.
+// Release destroys the bind group layout. After Device.Release has torn the
+// device down, a later Release is a no-op.
 func (l *BindGroupLayout) Release() { l.impl.Release() }
 
 // PipelineLayout defines the bind group layout arrangement for a pipeline.
@@ -30,7 +31,8 @@ type PipelineLayout struct {
 	impl *resource.PipelineLayout
 }
 
-// Release drops the application's reference to the pipeline layout.
+// Release drops the application's reference to the pipeline layout. After
+// Device.Release has torn the device down, a later Release is a no-op.
 func (l *PipelineLayout) Release() { l.impl.Release() }
 
 // BindGroup represents bound GPU resources for shader access.
@@ -42,7 +44,8 @@ type BindGroup struct {
 	impl *resource.BindGroup
 }
 
-// Release marks the bind group for destruction.
+// Release marks the bind group for destruction. After Device.Release has torn
+// the device down, a later Release is a no-op.
 func (g *BindGroup) Release() {
 	if g.impl == nil {
 		return

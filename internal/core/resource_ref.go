@@ -41,6 +41,14 @@ func NewResourceRef(label string, onZero func()) *ResourceRef {
 	return ref
 }
 
+// SetOnZero installs the callback invoked when the last reference drops.
+// It exists for children registered after their ref was created: the device
+// builds the callback once the registry handle is known, before the child is
+// returned to the caller. The ref must not be cloned or dropped yet.
+func (r *ResourceRef) SetOnZero(onZero func()) {
+	r.onZero = onZero
+}
+
 // Clone increments the reference count by 1.
 // Called when a new owner (e.g., an in-flight command buffer) takes a reference.
 func (r *ResourceRef) Clone() {

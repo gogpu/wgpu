@@ -582,9 +582,15 @@ func TestSurfaceTextureDerivedWrappersInvalidateAfterDeviceRelease(t *testing.T)
 	if surfaceTexture.AsTexture() != nil {
 		t.Fatal("AsTexture returned a wrapper after Device.Release")
 	}
+	// Device.Release tears down the live surface texture view itself (the
+	// device registry owns it until Actual HAL destroy); the later Release is
+	// a no-op and must not destroy it a second time.
+	if rawDevice.destroyedViews != 1 {
+		t.Fatalf("Device.Release left surface texture view destruction count = %d, want 1", rawDevice.destroyedViews)
+	}
 	view.Release()
-	if rawDevice.destroyedViews != 0 {
-		t.Fatalf("post-device-release view destruction count = %d, want 0", rawDevice.destroyedViews)
+	if rawDevice.destroyedViews != 1 {
+		t.Fatalf("late view Release changed destruction count = %d, want 1", rawDevice.destroyedViews)
 	}
 	surface.Release()
 }

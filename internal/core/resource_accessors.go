@@ -85,6 +85,20 @@ func (t *Texture) Label() string {
 // After calling Destroy(), Raw() returns nil and the tracker index
 // is returned to the allocator for reuse.
 func (t *Texture) Destroy() {
+	t.DestroyHAL()
+}
+
+// DestroyChildHAL implements ChildDestroyer for the registry: the texture's
+// core state performs the actual HAL destroy when claimed.
+func (t *Texture) DestroyChildHAL() {
+	t.DestroyHAL()
+}
+
+// DestroyHAL performs the texture's HAL and tracker destruction without a
+// registry claim. The registry's destroy hook calls it after claiming the
+// child; unregistered callers (tests, legacy paths) call Destroy, which
+// delegates here.
+func (t *Texture) DestroyHAL() {
 	// Release the tracker index first (safe to call multiple times).
 	if t.trackingData != nil {
 		t.trackingData.Release()
@@ -527,6 +541,10 @@ func (qs *QuerySet) Label() string {
 //
 // This method is idempotent - calling it multiple times is safe.
 // After calling Destroy(), Raw() returns nil.
+func (qs *QuerySet) DestroyChildHAL() {
+	qs.Destroy()
+}
+
 func (qs *QuerySet) Destroy() {
 	untrackResource(uintptr(unsafe.Pointer(qs))) //nolint:gosec // debug tracking uses pointer as unique ID
 

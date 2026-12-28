@@ -17,5 +17,6 @@ type Sampler struct {
 	impl *resource.Sampler
 }
 
-// Release drops the application's reference to the sampler.
+// Release drops the application's reference to the sampler. After
+// Device.Release has torn the device down, a later Release is a no-op.
 func (s *Sampler) Release() { s.impl.Release() }

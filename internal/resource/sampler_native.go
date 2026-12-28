@@ -18,6 +18,9 @@ type Sampler struct {
 	// Release calls see CompareAndSwap succeed for one caller only. It is nil
 	// only on an unguarded zero value, whose Release is a no-op.
 	released *atomic.Bool
+	// child is the device registry handle when the sampler was created through
+	// the device; the zero value for unregistered samplers.
+	child core.ChildHandle
 	// ref counts the sampler's owners: the application until Release, and
 	// every bind group that binds it until that bind group is destroyed, as
 	// Rust wgpu-core's BindGroup holds an Arc<Sampler>. The HAL sampler is
@@ -32,6 +35,59 @@ type Sampler struct {
 // NewSampler builds a sampler over a HAL object and the shared device view.
 func NewSampler(halSampler hal.Sampler, device core.DeviceView, ref *core.ResourceRef, mag, minFilter, mipmap gputypes.FilterMode) *Sampler {
 	return &Sampler{hal: halSampler, device: device, ref: ref, magFilter: mag, minFilter: minFilter, mipmapFilter: mipmap, released: new(atomic.Bool)}
+}
+
+// SetChildHandle stores the registry handle the device registered the sampler
+// under.
+func (s *Sampler) SetChildHandle(h core.ChildHandle) {
+	if s != nil {
+		s.child = h
+	}
+}
+
+// ChildHandle returns the registry handle, or the zero handle for an
+// unregistered sampler.
+func (s *Sampler) ChildHandle() core.ChildHandle {
+	if s == nil {
+		return core.ChildHandle{}
+	}
+	return s.child
+}
+
+// SettleChild marks the sampler released. It is idempotent; the device sweep
+// calls it before DestroyChildHAL.
+func (s *Sampler) SettleChild() {
+	if s != nil && s.released != nil {
+		s.released.Store(true)
+	}
+}
+
+// DestroyChildHAL performs the sampler's actual HAL destruction after the
+// registry claimed it.
+func (s *Sampler) DestroyChildHAL() {
+	if s == nil || s.device == nil {
+		return
+	}
+	if hd := s.device.HALDevice(); hd != nil {
+		hd.DestroySampler(s.hal)
+	}
+}
+
+// ReleasedFlag returns the sampler's released flag for the device registry.
+func (s *Sampler) ReleasedFlag() *atomic.Bool {
+	if s == nil {
+		return nil
+	}
+	return s.released
+}
+
+// ChildDestroyer returns the sampler as the registry's destroyer. Sampler arms
+// no GC cleanup, so holding the wrapper in the registry is safe.
+func (s *Sampler) ChildDestroyer() core.ChildDestroyer {
+	if s == nil {
+		return nil
+	}
+	return s
 }
 
 // HAL returns the HAL sampler, or nil.

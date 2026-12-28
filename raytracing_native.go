@@ -36,7 +36,8 @@ func (b *Blas) Handle() (uint64, bool) {
 
 // Release drops the application's reference to the BLAS. The acceleration
 // structure is destroyed once no in-flight command buffer and no TLAS
-// references it anymore.
+// references it anymore. After Device.Release has torn the device down, a
+// later Release is a no-op.
 func (b *Blas) Release() {
 	if b == nil {
 		return
@@ -146,7 +147,8 @@ func (t *Tlas) slotBlas(i int) *resource.Blas {
 
 // Release drops the application's reference to the TLAS and to the BLASes
 // its instance slots hold. The acceleration structure is destroyed once no
-// in-flight command buffer or bind group references it anymore.
+// in-flight command buffer or bind group references it anymore. After
+// Device.Release has torn the device down, a later Release is a no-op.
 func (t *Tlas) Release() {
 	if t == nil {
 		return

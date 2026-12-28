@@ -33,7 +33,8 @@ func (qs *QuerySet) Count() uint32 {
 	return qs.impl.Count()
 }
 
-// Release drops the application's reference to the query set.
+// Release drops the application's reference to the query set. After
+// Device.Release has torn the device down, a later Release is a no-op.
 func (qs *QuerySet) Release() {
 	if qs == nil || qs.impl == nil {
 		return
