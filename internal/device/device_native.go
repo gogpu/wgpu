@@ -526,6 +526,15 @@ func (d *Device) CreateTextureView(texture *resource.Texture, halDesc *hal.Textu
 	if texture == nil {
 		return nil, fmt.Errorf("wgpu: texture is nil")
 	}
+	// A view created from a surface texture (SurfaceTexture.AsTexture() routed
+	// through Device.CreateTextureView) is a surface-bound registered child
+	// too. Hold the surface view gate across validation, HAL creation and
+	// registration so a surface Configure/Unconfigure/Release cannot tear the
+	// old swapchain down before this view is registered and swept.
+	if surfaceCore := texture.Surface(); surfaceCore != nil {
+		surfaceCore.LockViewOp()
+		defer surfaceCore.UnlockViewOp()
+	}
 	halTexture := texture.ResolveHAL()
 	if halTexture == nil {
 		return nil, core.ErrReleased

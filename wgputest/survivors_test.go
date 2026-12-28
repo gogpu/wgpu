@@ -5,6 +5,7 @@ package wgputest
 import (
 	"errors"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/gogpu/gputypes"
@@ -100,24 +101,37 @@ func TestSurvivorsRegistrySlotOrderAfterSlotReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBuffer(a): %v", err)
 	}
-	if _, err := dev.CreateBuffer(&wgpu.BufferDescriptor{
+	b, err := dev.CreateBuffer(&wgpu.BufferDescriptor{
 		Label: "slot-b", Size: 16, Usage: gputypes.BufferUsageVertex | gputypes.BufferUsageCopyDst,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateBuffer(b): %v", err)
 	}
 	a.Release()
-	if _, err := dev.CreateBuffer(&wgpu.BufferDescriptor{
+	c, err := dev.CreateBuffer(&wgpu.BufferDescriptor{
 		Label: "slot-c", Size: 16, Usage: gputypes.BufferUsageVertex | gputypes.BufferUsageCopyDst,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateBuffer(c): %v", err)
 	}
 
+	// Keep the expected survivors reachable through the release: without a
+	// later use their Buffer wrappers could be GC-collected and their AddCleanup
+	// could destroy them before the device sweep.
+	runtime.GC()
+	runtime.GC()
+	if err := dev.WaitIdle(); err != nil {
+		t.Fatalf("WaitIdle: %v", err)
+	}
 	dev.Release()
 	want := []Survivor{
 		{Kind: SurvivorBuffer, Label: "slot-c"},
 		{Kind: SurvivorBuffer, Label: "slot-b"},
 	}
-	if got := Survivors(dev); !reflect.DeepEqual(got, want) {
+	got := Survivors(dev)
+	runtime.KeepAlive(b)
+	runtime.KeepAlive(c)
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Survivors after slot reuse = %+v, want %+v", got, want)
 	}
 	stop()

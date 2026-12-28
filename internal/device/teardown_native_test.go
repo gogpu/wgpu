@@ -1741,6 +1741,164 @@ func TestSurfaceTeardownSweepsViewsBeforeSwapchain(t *testing.T) {
 	}
 }
 
+// TestDeviceCreateTextureViewSerializesWithSurfaceTeardown covers the
+// alternate surface-view creation path: a view created through
+// Device.CreateTextureView from a surface texture (SurfaceTexture.AsTexture)
+// must take the surface view gate and be swept before Configure, Unconfigure
+// or Release tears the old swapchain down. The creation is paused before its
+// commit while the surface operation is driven.
+func TestDeviceCreateTextureViewSerializesWithSurfaceTeardown(t *testing.T) {
+	type op struct {
+		name        string
+		boundaries  []string
+		presentText bool
+		run         func(*Device, *surface.Surface) error
+	}
+	ops := []op{
+		{
+			name:       "Unconfigure",
+			boundaries: []string{"surface-unconfigure"},
+			run: func(_ *Device, s *surface.Surface) error {
+				s.Unconfigure()
+				return nil
+			},
+		},
+		{
+			name:        "Reconfigure",
+			boundaries:  []string{"surface-configure"},
+			presentText: true,
+			run: func(d *Device, s *surface.Surface) error {
+				cfg := &surface.SurfaceConfiguration{
+					Width: 8, Height: 8,
+					Format:      gputypes.TextureFormatRGBA8Unorm,
+					Usage:       gputypes.TextureUsageRenderAttachment,
+					PresentMode: gputypes.PresentModeFifo,
+					AlphaMode:   gputypes.CompositeAlphaModeAuto,
+				}
+				return s.Configure(tdSurfaceHost{d: d}, cfg, true, nil)
+			},
+		},
+		{
+			name:       "Release",
+			boundaries: []string{"surface-unconfigure", "destroy-surface"},
+			run: func(_ *Device, s *surface.Surface) error {
+				s.Release()
+				return nil
+			},
+		},
+	}
+
+	for _, tc := range ops {
+		t.Run(tc.name, func(t *testing.T) {
+			halDev := &teardownHALDevice{}
+			d := newTeardownTestDevice(t, halDev, 0)
+			s := newTDSurface(t, d, halDev)
+			st, _, err := s.GetCurrentTexture()
+			if err != nil {
+				t.Fatalf("GetCurrentTexture: %v", err)
+			}
+			texture := st.Resource()
+			if texture == nil {
+				t.Fatal("SurfaceTexture.Resource returned nil for the acquired texture")
+			}
+
+			entered := make(chan struct{})
+			unblock := make(chan struct{})
+			testHookBeforeCommitChild = func() {
+				close(entered)
+				<-unblock
+			}
+			t.Cleanup(func() { testHookBeforeCommitChild = nil })
+
+			type createResult struct {
+				view *resource.TextureView
+				err  error
+			}
+			created := make(chan createResult, 1)
+			go func() {
+				view, createErr := d.CreateTextureView(texture, &hal.TextureViewDescriptor{Label: "device-surface-view"})
+				created <- createResult{view: view, err: createErr}
+			}()
+			<-entered
+
+			if tc.presentText {
+				if err := s.Present(&st); err != nil {
+					close(unblock)
+					t.Fatalf("Present: %v", err)
+				}
+			}
+
+			start := len(halDev.eventList())
+			opDone := make(chan error, 1)
+			go func() { opDone <- tc.run(d, s) }()
+			select {
+			case opErr := <-opDone:
+				close(unblock)
+				t.Fatalf("surface %s completed while Device.CreateTextureView was paused before commit (err=%v, events=%v)",
+					tc.name, opErr, halDev.eventsSince(start))
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(unblock)
+
+			res := <-created
+			if res.err != nil {
+				t.Fatalf("Device.CreateTextureView: %v", res.err)
+			}
+			if res.view == nil {
+				t.Fatal("Device.CreateTextureView returned nil view")
+			}
+			if err := <-opDone; err != nil {
+				t.Fatalf("surface %s: %v", tc.name, err)
+			}
+			events := halDev.eventsSince(start)
+			const viewEvent = "destroy-textureview:device-surface-view"
+			viewIdx := -1
+			for i, e := range events {
+				if e == viewEvent {
+					if viewIdx >= 0 {
+						t.Fatalf("HAL events = %v: surface view destroyed twice", events)
+					}
+					viewIdx = i
+				}
+			}
+			if viewIdx < 0 {
+				t.Fatalf("HAL events after %s = %v: missing %s", tc.name, events, viewEvent)
+			}
+			for _, want := range tc.boundaries {
+				idx := -1
+				for i, e := range events {
+					if e == want {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					t.Fatalf("HAL events after %s = %v: missing %s", tc.name, events, want)
+				}
+				if viewIdx > idx {
+					t.Fatalf("HAL events after %s = %v: %s (index %d) ran before %s (index %d)",
+						tc.name, events, want, idx, viewEvent, viewIdx)
+				}
+			}
+
+			res.view.Release()
+			if err := d.WaitIdle(); err != nil {
+				t.Fatalf("WaitIdle: %v", err)
+			}
+			if got := halDev.eventsSince(start); !reflect.DeepEqual(got, events) {
+				t.Fatalf("late view Release changed HAL events: %v -> %v", events, got)
+			}
+			if tc.name != "Release" {
+				s.Release()
+			}
+			d.Release()
+			if halDev.postDestroy {
+				t.Fatalf("a HAL child destroy ran after device destroy: %v", halDev.eventList())
+			}
+		})
+	}
+}
+
 func TestReleaseInvalidatesMappedBuffer(t *testing.T) {
 	halDev := &teardownHALDevice{}
 	d := newTeardownTestDevice(t, halDev, 0)
