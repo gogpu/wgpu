@@ -511,35 +511,38 @@ func (e *CommandEncoder) BeginRenderPass(desc *hal.RenderPassDescriptor) hal.Ren
 	if desc.DepthStencilAttachment != nil {
 		dsa := desc.DepthStencilAttachment
 
-		// Depth attachment
-		depthAttachment := MsgSend(rpDesc, Sel("depthAttachment"))
-		if tv, ok := dsa.View.(*TextureView); ok && tv != nil {
-			_ = MsgSend(depthAttachment, Sel("setTexture:"), uintptr(tv.raw))
+		tv, _ := dsa.View.(*TextureView)
+		// Metal validates each attachment against the format, so the view is
+		// attached only for the aspects it has: a depth-only format is not
+		// stencil renderable, nor the reverse (Rust wgpu-hal metal/command.rs
+		// begin_render_pass).
+		if tv != nil {
 			tv.markGPUWritten()
 		}
-		_ = MsgSend(depthAttachment, Sel("setLoadAction:"), uintptr(loadOpToMTL(dsa.DepthLoadOp)))
-		if dsa.DepthLoadOp == gputypes.LoadOpClear {
-			msgSendVoid(depthAttachment, Sel("setClearDepth:"), argFloat64(float64(dsa.DepthClearValue)))
-		}
-		_ = MsgSend(depthAttachment, Sel("setStoreAction:"), uintptr(storeOpToMTL(dsa.DepthStoreOp)))
 
-		// Stencil attachment — same texture, separate load/store/clear.
-		// Metal requires both depth and stencil attachments to be configured
-		// independently when using combined depth-stencil formats (e.g.
-		// Depth32FloatStencil8). Without this, the stencil load action
-		// defaults to MTLLoadActionDontCare, leaving stencil values
-		// undefined and causing progressive rendering artifacts on Apple
-		// Silicon TBDR GPUs.
-		// Reference: Rust wgpu-hal metal/command.rs:705-727.
-		stencilAttachment := MsgSend(rpDesc, Sel("stencilAttachment"))
-		if tv, ok := dsa.View.(*TextureView); ok && tv != nil {
+		if tv != nil && tv.texture.format.HasDepth() {
+			depthAttachment := MsgSend(rpDesc, Sel("depthAttachment"))
+			_ = MsgSend(depthAttachment, Sel("setTexture:"), uintptr(tv.raw))
+			_ = MsgSend(depthAttachment, Sel("setLoadAction:"), uintptr(loadOpToMTL(dsa.DepthLoadOp)))
+			if dsa.DepthLoadOp == gputypes.LoadOpClear {
+				msgSendVoid(depthAttachment, Sel("setClearDepth:"), argFloat64(float64(dsa.DepthClearValue)))
+			}
+			_ = MsgSend(depthAttachment, Sel("setStoreAction:"), uintptr(storeOpToMTL(dsa.DepthStoreOp)))
+		}
+
+		// Combined depth-stencil formats need both attachments configured.
+		// Without this, the stencil load action defaults to
+		// MTLLoadActionDontCare, leaving stencil values undefined and causing
+		// progressive rendering artifacts on Apple Silicon TBDR GPUs.
+		if tv != nil && tv.texture.format.HasStencil() {
+			stencilAttachment := MsgSend(rpDesc, Sel("stencilAttachment"))
 			_ = MsgSend(stencilAttachment, Sel("setTexture:"), uintptr(tv.raw))
+			_ = MsgSend(stencilAttachment, Sel("setLoadAction:"), uintptr(loadOpToMTL(dsa.StencilLoadOp)))
+			if dsa.StencilLoadOp == gputypes.LoadOpClear {
+				_ = MsgSend(stencilAttachment, Sel("setClearStencil:"), uintptr(dsa.StencilClearValue))
+			}
+			_ = MsgSend(stencilAttachment, Sel("setStoreAction:"), uintptr(storeOpToMTL(dsa.StencilStoreOp)))
 		}
-		_ = MsgSend(stencilAttachment, Sel("setLoadAction:"), uintptr(loadOpToMTL(dsa.StencilLoadOp)))
-		if dsa.StencilLoadOp == gputypes.LoadOpClear {
-			_ = MsgSend(stencilAttachment, Sel("setClearStencil:"), uintptr(dsa.StencilClearValue))
-		}
-		_ = MsgSend(stencilAttachment, Sel("setStoreAction:"), uintptr(storeOpToMTL(dsa.StencilStoreOp)))
 	}
 	// Keep the descriptor alive but delay creation of the native render encoder
 	// until the first draw. Metal requires the ICB translator to run on a compute
