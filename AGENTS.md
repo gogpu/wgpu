@@ -65,15 +65,14 @@ wgpu (public API — Device, Queue, Buffer, Texture, Pipeline...)
 | `wgpu/internal/hal/software` | CPU software renderer |
 | `wgpu/internal/raytracing` | RT build orchestration, compaction, validation (ADR-062) |
 
-### Ray Tracing (experimental, HAL only)
+### Ray Tracing (experimental)
 
-Not usable through the public API yet: the root package has no `Blas`, `Tlas` or acceleration structure binding.
-The HAL has acceleration structure code for Vulkan, DX12, Metal and software. On Vulkan it has run on real hardware:
-a HAL-level ray-query smoke test passed on an Intel Arc GPU under the Khronos validation layer — the first adapter
-in our loop that advertises `FeatureRayQuery`. The DX12 and Metal paths have not been exercised on hardware yet, and
-the software backend does not advertise the feature: its SPIR-V interpreter does not execute ray queries. Do not
-suggest ray queries to users yet. The plan (public API following Rust wgpu's `EXPERIMENTAL_RAY_QUERY`, Vulkan first)
-is in #369 and `docs/RAY-TRACING.md`.
+Inline ray queries are in the public API behind `FeatureRayQuery` (`Blas`, `Tlas`,
+`CommandEncoder.BuildAccelerationStructures`, `BindGroupEntry.AccelerationStructure`), following Rust wgpu's
+`EXPERIMENTAL_RAY_QUERY` (#369). Vulkan and Metal advertise the feature on devices that support it, and both have run
+on hardware. The DX12 path has not, and does not advertise it; neither does the software backend, whose SPIR-V
+interpreter does not execute ray queries. Not in the W3C WebGPU spec: tell users it is experimental. Status and
+limits: `docs/RAY-TRACING.md`. Examples: `examples/ray-traced-triangle`, `examples/ray-scene`.
 
 Example: `cmd/raytracing-headless/` builds a BLAS through the software HAL and traces rays in Go on the CPU. It
 drives the HAL directly, so it is a `cmd/` tool rather than an `examples/` program (examples construct through the

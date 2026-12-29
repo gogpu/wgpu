@@ -260,7 +260,7 @@ Ray tracing build orchestration, compaction state machine, and validation — is
 - `errors.go` — typed ValidationError with operation constants
 - `context.go` — DeviceContext callback interface (core.Device implements without import cycle)
 
-HAL RT interface in `internal/hal/raytracing.go`: AccelerationStructure, 12 descriptor types, TlasInstance. Vulkan (VK_KHR), DX12 (DXR) and Metal have code for it, but no GPU adapter advertises `FeatureRayQuery` and none of it has run on a GPU. Software builds a CPU BVH; its SPIR-V interpreter does not execute ray queries. GLES and Noop return an error. Nothing in `internal/core/` or the root package uses this yet: the public API is planned (#369). Status: [RAY-TRACING.md](RAY-TRACING.md).
+HAL RT interface in `internal/hal/raytracing.go`: AccelerationStructure, 12 descriptor types, TlasInstance. Vulkan (VK_KHR) and Metal advertise `FeatureRayQuery` on devices that support it; DX12 (DXR) has code but does not advertise it and has not run on a GPU. Software builds a CPU BVH; its SPIR-V interpreter does not execute ray queries. GLES and Noop return an error. The public API (`Blas`, `Tlas`) goes through `internal/core/`, which validates builds and uses at submit and gives a queue that implements `AccelerationStructureDependencySetter` (Metal) the BLASes each command buffer reaches. Status: [RAY-TRACING.md](RAY-TRACING.md).
 
 Example: `cmd/raytracing-headless/` (software HAL build, rays traced on the CPU; it drives the HAL directly, so it
 is a `cmd/` tool rather than an `examples/` program).

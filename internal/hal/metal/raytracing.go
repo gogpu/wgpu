@@ -7,7 +7,10 @@ package metal
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
+	"runtime"
+	"slices"
 	"unsafe"
 
 	"github.com/gogpu/gputypes"
@@ -57,6 +60,17 @@ const (
 	MTLAccelerationStructureUsageExtendedLimits  MTLAccelerationStructureUsage = 1 << 2
 )
 
+// mtlMatrixLayoutRowMajor is MTLMatrixLayoutRowMajor (macOS 15, iOS 18).
+const mtlMatrixLayoutRowMajor = 1
+
+// MTLRenderStages is a mask of render pipeline stages.
+type MTLRenderStages NSUInteger
+
+const (
+	MTLRenderStageVertex   MTLRenderStages = 1 << 0
+	MTLRenderStageFragment MTLRenderStages = 1 << 1
+)
+
 // MTLAccelerationStructureInstanceDescriptorType identifies instance layout.
 type MTLAccelerationStructureInstanceDescriptorType NSUInteger
 
@@ -88,7 +102,7 @@ const (
 //
 // Total = 72 bytes, 8-byte aligned (checked with sizeof and offsetof against
 // the SDK header). The BLAS must be resident when a shader traces the TLAS:
-// the encoder that dispatches it calls useResource: on each BLAS.
+// see Queue.SetAccelerationStructureDependencies.
 
 const mtlASInstanceDescriptorSize = 72
 
@@ -112,7 +126,7 @@ func (d *Device) getAccelerationStructureBuildSizes(desc *hal.GetAccelerationStr
 	pool := NewAutoreleasePool()
 	defer pool.Drain()
 
-	mtlDesc := mapAccelerationStructureDescriptor(desc.Entries, desc.Flags)
+	mtlDesc := mapAccelerationStructureDescriptor(d.sizeQueryEntries(desc.Entries), desc.Flags)
 	if mtlDesc == 0 {
 		return hal.AccelerationStructureBuildSizes{}
 	}
@@ -134,6 +148,29 @@ func (d *Device) getAccelerationStructureBuildSizes(desc *hal.GetAccelerationStr
 		BuildScratchSize:          sizes[1],
 		UpdateScratchSize:         sizes[2],
 	}
+}
+
+// sizeQueryEntries returns entries with a placeholder index buffer in each
+// indexed geometry that has none. The core queries the sizes before the
+// buffers exist, and Metal reports a smaller scratch size for a geometry
+// without an index buffer, whatever its index type. No other buffer changes
+// the sizes. Rust wgpu-core passes its zero_buffer for the same purpose.
+func (d *Device) sizeQueryEntries(entries *hal.AccelerationStructureEntries) *hal.AccelerationStructureEntries {
+	if d.asPlaceholderBuffer == 0 || len(entries.Triangles) == 0 {
+		return entries
+	}
+	out := *entries
+	out.Triangles = slices.Clone(entries.Triangles)
+	for i := range out.Triangles {
+		tri := &out.Triangles[i]
+		if tri.Indices == nil || tri.Indices.Buffer != nil {
+			continue
+		}
+		indices := *tri.Indices
+		indices.Buffer = &Buffer{raw: d.asPlaceholderBuffer}
+		tri.Indices = &indices
+	}
+	return &out
 }
 
 // mtlASSizesType describes MTLAccelerationStructureSizes =
@@ -243,14 +280,17 @@ func mapTrianglesDescriptor(triangles []hal.AccelerationStructureTriangles) ID {
 			}
 		}
 		_ = MsgSend(geomDesc, Sel("setVertexStride:"), uintptr(tri.VertexStride))
+		// MTLAttributeFormat has the values of MTLVertexFormat.
+		_ = MsgSend(geomDesc, Sel("setVertexFormat:"), uintptr(vertexFormatToMTL(tri.VertexFormat)))
 
 		// Index buffer
 		if tri.Indices != nil {
+			// The count does not depend on the buffer: a size query has none.
+			_ = MsgSend(geomDesc, Sel("setIndexType:"), uintptr(indexFormatToMTL(tri.Indices.Format)))
+			_ = MsgSend(geomDesc, Sel("setTriangleCount:"), uintptr(tri.Indices.Count/3))
 			if buf, ok := tri.Indices.Buffer.(*Buffer); ok && buf != nil {
 				_ = MsgSend(geomDesc, Sel("setIndexBuffer:"), uintptr(buf.raw))
 				_ = MsgSend(geomDesc, Sel("setIndexBufferOffset:"), uintptr(tri.Indices.Offset))
-				_ = MsgSend(geomDesc, Sel("setIndexType:"), uintptr(indexFormatToMTL(tri.Indices.Format)))
-				_ = MsgSend(geomDesc, Sel("setTriangleCount:"), uintptr(tri.Indices.Count/3))
 			}
 		} else {
 			_ = MsgSend(geomDesc, Sel("setTriangleCount:"), uintptr(tri.VertexCount/3))
@@ -261,16 +301,14 @@ func mapTrianglesDescriptor(triangles []hal.AccelerationStructureTriangles) ID {
 			if buf, ok := tri.Transform.Buffer.(*Buffer); ok && buf != nil {
 				_ = MsgSend(geomDesc, Sel("setTransformationMatrixBuffer:"), uintptr(buf.raw))
 				_ = MsgSend(geomDesc, Sel("setTransformationMatrixBufferOffset:"), uintptr(tri.Transform.Offset))
+				// WebGPU's transform is a row-major 3x4 matrix, as Vulkan's;
+				// Metal reads a column-major one by default.
+				_ = MsgSend(geomDesc, Sel("setTransformationMatrixLayout:"), uintptr(mtlMatrixLayoutRowMajor))
 			}
 		}
 
 		// Geometry flags
-		if tri.Flags.Contains(gputypes.ASGeometryFlagOpaque) {
-			msgSendVoid(geomDesc, Sel("setOpaque:"), argBool(true))
-		}
-		if !tri.Flags.Contains(gputypes.ASGeometryFlagNoDuplicateAnyHitInvocation) {
-			_ = MsgSend(geomDesc, Sel("setAllowDuplicateIntersectionFunctionInvocation:"), uintptr(1))
-		}
+		setGeometryFlags(geomDesc, tri.Flags)
 
 		_ = MsgSend(arr, Sel("addObject:"), uintptr(geomDesc))
 	}
@@ -288,6 +326,14 @@ func mapTrianglesDescriptor(triangles []hal.AccelerationStructureTriangles) ID {
 	_ = MsgSend(primDesc, Sel("setGeometryDescriptors:"), uintptr(arr))
 
 	return primDesc
+}
+
+// setGeometryFlags sets both flags whatever their value, so that nothing
+// depends on Metal's defaults.
+func setGeometryFlags(geomDesc ID, flags gputypes.AccelerationStructureGeometryFlags) {
+	msgSendVoid(geomDesc, Sel("setOpaque:"), argBool(flags.Contains(gputypes.ASGeometryFlagOpaque)))
+	msgSendVoid(geomDesc, Sel("setAllowDuplicateIntersectionFunctionInvocation:"),
+		argBool(!flags.Contains(gputypes.ASGeometryFlagNoDuplicateAnyHitInvocation)))
 }
 
 // mapAABBsDescriptor creates an MTLPrimitiveAccelerationStructureDescriptor
@@ -322,12 +368,7 @@ func mapAABBsDescriptor(aabbs []hal.AccelerationStructureAABBs) ID {
 		_ = MsgSend(geomDesc, Sel("setBoundingBoxCount:"), uintptr(aabb.Count))
 		_ = MsgSend(geomDesc, Sel("setBoundingBoxStride:"), uintptr(aabb.Stride))
 
-		if aabb.Flags.Contains(gputypes.ASGeometryFlagOpaque) {
-			msgSendVoid(geomDesc, Sel("setOpaque:"), argBool(true))
-		}
-		if !aabb.Flags.Contains(gputypes.ASGeometryFlagNoDuplicateAnyHitInvocation) {
-			_ = MsgSend(geomDesc, Sel("setAllowDuplicateIntersectionFunctionInvocation:"), uintptr(1))
-		}
+		setGeometryFlags(geomDesc, aabb.Flags)
 
 		_ = MsgSend(arr, Sel("addObject:"), uintptr(geomDesc))
 	}
@@ -431,7 +472,109 @@ func (e *CommandEncoder) enterAccelerationStructureEncoder() ID {
 		return 0
 	}
 	Retain(encoder)
+	if e.device != nil && e.device.asFence != 0 {
+		_ = MsgSend(encoder, Sel("waitForFence:"), uintptr(e.device.asFence))
+	}
 	return encoder
+}
+
+// endAccelerationStructureEncoder ends and releases an encoder returned by
+// enterAccelerationStructureEncoder.
+func (e *CommandEncoder) endAccelerationStructureEncoder(encoder ID) {
+	if e.device != nil && e.device.asFence != 0 {
+		_ = MsgSend(encoder, Sel("updateFence:"), uintptr(e.device.asFence))
+	}
+	_ = MsgSend(encoder, Sel("endEncoding"))
+	Release(encoder)
+}
+
+// waitAccelerationStructureFence makes the pass wait for every earlier
+// acceleration structure build and trace. It is called when the pass binds a
+// TLAS.
+//
+// Metal's hazard tracking orders encoders by the resources they are given.
+// A TLAS names its BLASes by GPU resource ID, so Metal does not see that a
+// TLAS build or a trace reads them: nothing would order a BLAS build before
+// the TLAS build that reads it, or a trace before a later rebuild of the BLAS.
+// One device-wide fence does: acceleration structure encoders and passes that
+// bind a TLAS wait on it first and update it last. Metal evaluates fences in
+// submission order across the command buffers of a queue. Passes that trace no
+// TLAS are not affected.
+func (e *ComputePassEncoder) waitAccelerationStructureFence() {
+	if e.tracesAS || e.device == nil || e.device.asFence == 0 {
+		return
+	}
+	e.tracesAS = true
+	_ = MsgSend(e.raw, Sel("waitForFence:"), uintptr(e.device.asFence))
+}
+
+func (e *ComputePassEncoder) updateAccelerationStructureFence() {
+	if e.tracesAS {
+		_ = MsgSend(e.raw, Sel("updateFence:"), uintptr(e.device.asFence))
+	}
+}
+
+// waitAccelerationStructureFence is the render pass counterpart of
+// ComputePassEncoder.waitAccelerationStructureFence, for one stage.
+func (e *RenderPassEncoder) waitAccelerationStructureFence(stage MTLRenderStages) {
+	if e.asStages&stage != 0 || e.device == nil || e.device.asFence == 0 {
+		return
+	}
+	e.asStages |= stage
+	_ = MsgSend(e.raw, Sel("waitForFence:beforeStages:"), uintptr(e.device.asFence), uintptr(stage))
+}
+
+func (e *RenderPassEncoder) updateAccelerationStructureFence() {
+	if e.asStages != 0 {
+		_ = MsgSend(e.raw, Sel("updateFence:afterStages:"), uintptr(e.device.asFence), uintptr(e.asStages))
+	}
+}
+
+var _ hal.AccelerationStructureDependencySetter = (*Queue)(nil)
+
+// SetAccelerationStructureDependencies keeps the BLASes that the TLASes used
+// by commandBuffers reference resident while the command buffers execute, with
+// an MTLResidencySet (macOS 15, iOS 18: the versions DeviceSupportsRayTracing
+// asks for). Call it before the command buffers are committed.
+//
+// Reference: Rust wgpu-hal metal/command.rs set_acceleration_structure_dependencies.
+func (q *Queue) SetAccelerationStructureDependencies(commandBuffers []hal.CommandBuffer, dependencies []hal.AccelerationStructure) error {
+	if len(commandBuffers) == 0 || len(dependencies) == 0 {
+		return nil
+	}
+	pool := NewAutoreleasePool()
+	defer pool.Drain()
+
+	desc := MsgSend(MsgSend(ID(GetClass("MTLResidencySetDescriptor")), Sel("alloc")), Sel("init"))
+	if desc == 0 {
+		return fmt.Errorf("metal: failed to create MTLResidencySetDescriptor")
+	}
+	defer Release(desc)
+	_ = MsgSend(desc, Sel("setInitialCapacity:"), uintptr(len(dependencies)))
+
+	var nsErr ID
+	var pinner runtime.Pinner
+	pinner.Pin(&nsErr)
+	set := MsgSend(q.device.raw, Sel("newResidencySetWithDescriptor:error:"), uintptr(desc), uintptr(unsafe.Pointer(&nsErr)))
+	pinner.Unpin()
+	if set == 0 {
+		return fmt.Errorf("metal: failed to create residency set: %s", formatNSError(nsErr))
+	}
+	// The command buffers retain the set, and the set its allocations.
+	defer Release(set)
+
+	for _, dependency := range dependencies {
+		if as, ok := dependency.(*AccelerationStructure); ok && as != nil && as.raw != 0 {
+			_ = MsgSend(set, Sel("addAllocation:"), uintptr(as.raw))
+		}
+	}
+	_ = MsgSend(set, Sel("commit"))
+	for _, buffer := range commandBuffers {
+		if cb, ok := buffer.(*CommandBuffer); ok && cb != nil && cb.raw != 0 {
+			_ = MsgSend(cb.raw, Sel("useResidencySet:"), uintptr(set))
+		}
+	}
+	return nil
 }
 
 // buildAccelerationStructures builds one or more acceleration structures.
@@ -453,10 +596,7 @@ func (e *CommandEncoder) buildAccelerationStructures(descriptors []hal.BuildAcce
 	if encoder == 0 {
 		return
 	}
-	defer func() {
-		_ = MsgSend(encoder, Sel("endEncoding"))
-		Release(encoder)
-	}()
+	defer e.endAccelerationStructureEncoder(encoder)
 
 	pool := NewAutoreleasePool()
 	defer pool.Drain()
@@ -533,10 +673,7 @@ func (e *CommandEncoder) copyAccelerationStructure(src, dst hal.AccelerationStru
 	if encoder == 0 {
 		return
 	}
-	defer func() {
-		_ = MsgSend(encoder, Sel("endEncoding"))
-		Release(encoder)
-	}()
+	defer e.endAccelerationStructureEncoder(encoder)
 
 	switch copyMode {
 	case gputypes.AccelerationStructureCopyModeClone:
@@ -573,10 +710,7 @@ func (e *CommandEncoder) readAccelerationStructureCompactSize(accelStruct hal.Ac
 	if encoder == 0 {
 		return
 	}
-	defer func() {
-		_ = MsgSend(encoder, Sel("endEncoding"))
-		Release(encoder)
-	}()
+	defer e.endAccelerationStructureEncoder(encoder)
 
 	_ = MsgSend(encoder,
 		Sel("writeCompactedAccelerationStructureSize:toBuffer:offset:"),

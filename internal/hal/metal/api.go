@@ -102,7 +102,7 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 			"depth24Stencil8", adapter.formatDepth24Stencil8,
 		)
 
-		adapters = append(adapters, hal.ExposedAdapter{
+		exposed := hal.ExposedAdapter{
 			Adapter: adapter,
 			Info: gputypes.AdapterInfo{
 				Name:       deviceName,
@@ -180,7 +180,11 @@ func (i *Instance) EnumerateAdapters(surfaceHint hal.Surface) []hal.ExposedAdapt
 				//   TEXTURE_COMPRESSION        — macOS always has BC; iOS has EAC+ASTC
 				DownlevelCapabilities: gputypes.DefaultDownlevelCapabilities(),
 			},
-		})
+		}
+		if supportsRayTracing {
+			applyRayQueryLimits(&exposed.Capabilities.Limits)
+		}
+		adapters = append(adapters, exposed)
 	}
 
 	return adapters
@@ -209,6 +213,24 @@ func adapterFeaturesWithRayTracing(supportsRayTracing bool) gputypes.Features {
 		features.Insert(gputypes.FeatureRayQuery)
 	}
 	return features
+}
+
+// applyRayQueryLimits fills the acceleration structure limits of an adapter
+// that supports ray tracing.
+//
+// The BLAS and TLAS counts are Metal's without
+// MTLAccelerationStructureUsageExtendedLimits. Acceleration structures share
+// the buffer argument table, so their per-stage limit is the number of buffer
+// slots less the two Rust reserves (immediates and buffer sizes).
+//
+// Reference: Rust wgpu-hal metal/adapter.rs PrivateCapabilities::capabilities.
+func applyRayQueryLimits(limits *gputypes.Limits) {
+	const maxUsableBuffers = 31 - 2
+	limits.MaxBlasPrimitiveCount = 1 << 28
+	limits.MaxBlasGeometryCount = 1 << 24
+	limits.MaxTlasInstanceCount = 1 << 24
+	limits.MaxAccelerationStructuresPerShaderStage = maxUsableBuffers
+	limits.MaxBuffersAndAccelerationStructuresPerShaderStage = maxUsableBuffers
 }
 
 // Destroy releases the instance.

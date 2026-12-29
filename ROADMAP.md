@@ -298,7 +298,7 @@ Target: stable, documented, conformant WebGPU implementation in Pure Go.
 - [ ] **Embedded Linux** — headless compute (Mesa surfaceless, Raspberry Pi)
 
 **Advanced GPU Features:**
-- [ ] Inline ray queries in the public API (Rust `EXPERIMENTAL_RAY_QUERY` shape), Vulkan first, then the other backends verified on hardware (#369; HAL code since v0.32.0)
+- [ ] Inline ray queries in the public API (Rust `EXPERIMENTAL_RAY_QUERY` shape): Vulkan and Metal run on hardware, DX12 remains (#369; HAL code since v0.32.0)
 - [ ] Ray tracing pipelines (VK_KHR_ray_tracing_pipeline) — future, after ray query stabilization
 - [ ] Bindless resources (descriptor indexing)
 - [ ] Mesh shaders (VK_EXT_mesh_shader)

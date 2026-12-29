@@ -11,10 +11,10 @@
 // headlessly (like the Rust example's test mode) at 1024x768, writes a PNG,
 // and compares it against the Rust reference screenshot.
 //
-// It needs an adapter with FeatureRayQuery (Vulkan only for now; see
+// It needs an adapter with FeatureRayQuery (Vulkan or Metal; see
 // docs/RAY-TRACING.md).
 //
-// Usage:
+// Usage (GOGPU_GRAPHICS_API=metal on macOS):
 //
 //	GOGPU_GRAPHICS_API=vulkan go run ./examples/ray-traced-triangle [-o out.png]
 package main

@@ -11,13 +11,15 @@ The Rust example opens a window. This port renders one frame headlessly at
 compares it to `screenshot.png`, the Rust reference image, using a mean
 difference threshold of 0.02.
 
-**Status:** matches `screenshot.png` exactly on Vulkan (RTX 5080). It needs an
+**Status:** matches `screenshot.png` exactly on Vulkan (RTX 5080), and within the
+threshold on Metal (Apple M5 Pro). It needs an
 adapter with `FeatureRayQuery`; the Rust FFI and browser backends return
 `ErrUnsupported`. With `GOGPU_DEBUG=1`, validation messages are printed and
 fail the run; the run is validation clean.
 
 ```bash
 GOGPU_GRAPHICS_API=vulkan go run ./examples/ray-traced-triangle -o out.png
+# On macOS, use GOGPU_GRAPHICS_API=metal.
 # GOGPU_DEBUG=1 enables validation layers and fails on validation errors;
 # -threshold -1 skips the comparison.
 ```

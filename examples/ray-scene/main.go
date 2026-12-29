@@ -12,10 +12,10 @@
 // mode), writes a PNG, and compares it against screenshot.png. Since there is
 // no window, the Rust resize handler is not ported.
 //
-// It needs an adapter with FeatureRayQuery (Vulkan only for now; see
+// It needs an adapter with FeatureRayQuery (Vulkan or Metal; see
 // docs/RAY-TRACING.md).
 //
-// Usage:
+// Usage (GOGPU_GRAPHICS_API=metal on macOS):
 //
 //	GOGPU_GRAPHICS_API=vulkan go run ./examples/ray-scene [-o out.png]
 package main
