@@ -103,6 +103,13 @@ func (cb *CoreCommandBuffer) takeTempBuffers() []hal.Buffer {
 	return buffers
 }
 
+// AddTempBufferForTest gives the command buffer a temporary HAL buffer, as an
+// acceleration structure build does. It backs the queue's tests of their
+// release.
+func (cb *CoreCommandBuffer) AddTempBufferForTest(b hal.Buffer) {
+	cb.mutable.tempBuffers = append(cb.mutable.tempBuffers, b)
+}
+
 // DestroyTempBuffers destroys the command buffer's temporary HAL buffers.
 // Called when the command buffer is released without being submitted.
 func (cb *CoreCommandBuffer) DestroyTempBuffers() {

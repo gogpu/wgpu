@@ -282,8 +282,15 @@ func (q *Queue) postSubmit(subIdx uint64, commandBuffers []*encoder.CommandBuffe
 	// not there is a queue to triage. A spent buffer cannot be resubmitted, so
 	// nothing reads its trackers again; dropping them keeps a retained
 	// submitted handle from pinning them (P1-CORE-046).
+	//
+	// The acceleration structure builds' temporary buffers live in the same
+	// encoding state that DropTrackers drops, so they are taken first.
+	var tempDestroyers []func()
 	for _, cb := range commandBuffers {
 		if cb != nil {
+			if destroy := cb.Core().TakeTempBufferDestroyer(); destroy != nil {
+				tempDestroyers = append(tempDestroyers, destroy)
+			}
 			cb.MarkSubmitted()
 			cb.DropTrackers()
 		}
@@ -308,13 +315,8 @@ func (q *Queue) postSubmit(subIdx uint64, commandBuffers []*encoder.CommandBuffe
 
 	// Free acceleration structure scratch and staging buffers after the GPU
 	// completes this submission (Rust TempResource).
-	for _, cb := range commandBuffers {
-		if cb == nil {
-			continue
-		}
-		if destroy := cb.Core().TakeTempBufferDestroyer(); destroy != nil {
-			dq.Defer(subIdx, "ASTempBuffers", destroy)
-		}
+	for _, destroy := range tempDestroyers {
+		dq.Defer(subIdx, "ASTempBuffers", destroy)
 	}
 
 	// Schedule HAL encoder recycling after GPU completion (BUG-DX12-004).
