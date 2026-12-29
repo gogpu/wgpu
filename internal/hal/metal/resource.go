@@ -214,9 +214,14 @@ type BindGroup struct {
 // built by metal/device.rs create_bind_group.
 type bindGroupResource struct {
 	kind mslmap.Kind
-	// handle is the id<MTLBuffer>, id<MTLTexture> or id<MTLSamplerState>;
-	// zero if the bind group has no resource for the entry.
+	// handle is the id<MTLBuffer>, id<MTLTexture>, id<MTLSamplerState> or
+	// id<MTLAccelerationStructure>; zero if the bind group has no resource
+	// for the entry.
 	handle uintptr
+	// accelerationStructure is true if handle is an acceleration structure.
+	// It takes a slot of the buffer argument table (kind is KindBuffer) but
+	// has its own encoder selector.
+	accelerationStructure bool
 	// offset is the buffer offset of the binding, before the dynamic offset.
 	offset uint64
 	// dynamicIndex is the index of the binding's dynamic offset among the

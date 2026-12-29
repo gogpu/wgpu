@@ -421,10 +421,9 @@ func (e *CommandEncoder) BuildAccelerationStructures(descriptors []hal.BuildAcce
 	e.buildAccelerationStructures(descriptors)
 }
 
-// PlaceAccelerationStructureBarrier is a no-op on Metal.
-//
-// Metal handles acceleration structure synchronization internally through
-// its command buffer scheduling model. Explicit barriers are not required.
+// PlaceAccelerationStructureBarrier is a no-op on Metal: the device's
+// acceleration structure fence orders builds and traces (see
+// ComputePassEncoder.waitAccelerationStructureFence).
 //
 // Reference: Rust wgpu-hal metal/command.rs:1881-1885 (empty body).
 func (e *CommandEncoder) PlaceAccelerationStructureBarrier(_ hal.AccelerationStructureBarrier) {}
@@ -633,6 +632,9 @@ type RenderPassEncoder struct {
 	indexOffset    uint64
 	pending        *renderPassPendingState
 
+	// asStages holds the stages an acceleration structure was bound to.
+	asStages MTLRenderStages
+
 	// bindingSizes holds the usable byte size of each bound buffer, by group
 	// and binding. A draw copies these sizes into naga's `_buffer_sizes`
 	// argument of each stage that has one.
@@ -734,6 +736,7 @@ func (e *RenderPassEncoder) replayPendingState() {
 func (e *RenderPassEncoder) End() {
 	e.beginNative()
 	if e.raw != 0 {
+		e.updateAccelerationStructureFence()
 		_ = MsgSend(e.raw, Sel("endEncoding"))
 		Release(e.raw)
 		e.raw = 0
@@ -820,10 +823,20 @@ func (e *RenderPassEncoder) SetBindGroup(index uint32, group hal.BindGroup, offs
 // fragment stages.
 var renderStageSelectors = [2]struct {
 	stage                    int
+	renderStage              MTLRenderStages
 	buffer, texture, sampler string
+	accelerationStructure    string
 }{
-	{stageVertex, "setVertexBuffer:offset:atIndex:", "setVertexTexture:atIndex:", "setVertexSamplerState:atIndex:"},
-	{stageFragment, "setFragmentBuffer:offset:atIndex:", "setFragmentTexture:atIndex:", "setFragmentSamplerState:atIndex:"},
+	{
+		stageVertex, MTLRenderStageVertex,
+		"setVertexBuffer:offset:atIndex:", "setVertexTexture:atIndex:", "setVertexSamplerState:atIndex:",
+		"setVertexAccelerationStructure:atBufferIndex:",
+	},
+	{
+		stageFragment, MTLRenderStageFragment,
+		"setFragmentBuffer:offset:atIndex:", "setFragmentTexture:atIndex:", "setFragmentSamplerState:atIndex:",
+		"setFragmentAccelerationStructure:atBufferIndex:",
+	},
 }
 
 // applyBindGroup binds each resource of bg for the vertex and fragment
@@ -843,6 +856,11 @@ func (e *RenderPassEncoder) applyBindGroup(index uint32, bg *BindGroup, offsets 
 			}
 			switch res.kind {
 			case mslmap.KindBuffer:
+				if res.accelerationStructure {
+					e.waitAccelerationStructureFence(sel.renderStage)
+					_ = MsgSend(e.raw, Sel(sel.accelerationStructure), res.handle, slot)
+					continue
+				}
 				_ = MsgSend(e.raw, Sel(sel.buffer), res.handle, resourceOffset(res, offsets), slot)
 			case mslmap.KindTexture:
 				_ = MsgSend(e.raw, Sel(sel.texture), res.handle, slot)
@@ -1127,6 +1145,9 @@ type ComputePassEncoder struct {
 	pipeline      *ComputePipeline
 	currentLayout *PipelineLayout // set by SetPipeline for SetBindGroup slot offsets
 
+	// tracesAS is true once the pass has bound an acceleration structure.
+	tracesAS bool
+
 	// bindingSizes holds the usable byte size of each bound buffer, by group
 	// and binding. A dispatch copies these sizes into naga's `_buffer_sizes`
 	// argument.
@@ -1136,6 +1157,7 @@ type ComputePassEncoder struct {
 // End finishes the compute pass.
 func (e *ComputePassEncoder) End() {
 	if e.raw != 0 {
+		e.updateAccelerationStructureFence()
 		_ = MsgSend(e.raw, Sel("endEncoding"))
 		Release(e.raw)
 		e.raw = 0
@@ -1171,6 +1193,11 @@ func (e *ComputePassEncoder) SetBindGroup(index uint32, group hal.BindGroup, off
 		}
 		switch res.kind {
 		case mslmap.KindBuffer:
+			if res.accelerationStructure {
+				e.waitAccelerationStructureFence()
+				_ = MsgSend(e.raw, Sel("setAccelerationStructure:atBufferIndex:"), res.handle, slot)
+				continue
+			}
 			_ = MsgSend(e.raw, Sel("setBuffer:offset:atIndex:"), res.handle, resourceOffset(res, offsets), slot)
 		case mslmap.KindTexture:
 			_ = MsgSend(e.raw, Sel("setTexture:atIndex:"), res.handle, slot)

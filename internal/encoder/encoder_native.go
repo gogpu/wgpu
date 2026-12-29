@@ -1271,6 +1271,12 @@ func (cb *CommandBuffer) SetUsedSetsForTest(buffers map[*resource.Buffer]struct{
 // backs the root package's white-box tests.
 func (cb *CommandBuffer) TrackedRefs() []*core.ResourceRef { return cb.trackedRefs }
 
+// AdoptRef adds a reference the caller already holds to the tracked ones: it is
+// dropped when the GPU has executed the command buffer, or on Release.
+func (cb *CommandBuffer) AdoptRef(ref *core.ResourceRef) {
+	cb.trackedRefs = append(cb.trackedRefs, ref)
+}
+
 // TakeTrackedRefs returns and clears the ResourceRefs the encoding took. The
 // queue hands them to the DestroyQueue so they are Drop'd when the GPU
 // completes the submission.

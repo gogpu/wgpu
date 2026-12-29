@@ -37,7 +37,7 @@
 | **Shaders** | WGSL via gogpu/naga compiler (SPIR-V, HLSL, MSL, GLSL, DXIL); SPIR-V shader modules on Vulkan, Metal, DirectX 12, OpenGL ES and Software |
 | **Compute** | Compute shaders and GPU→CPU readback on every native backend (software: see its known gaps below) |
 | **Present** | Damage-aware presentation — compositor dirty rects |
-| **Ray Tracing** | Not usable yet: HAL code only, no public API, not run on a GPU. Public inline ray queries are planned, Vulkan first ([status](docs/RAY-TRACING.md), [#369](https://github.com/gogpu/wgpu/issues/369)) |
+| **Ray Tracing** | Experimental inline ray queries behind `FeatureRayQuery`, on Vulkan and Metal ([status](docs/RAY-TRACING.md), [#369](https://github.com/gogpu/wgpu/issues/369)) |
 | **Debug** | Leak detection, error scopes on every build, validation layers, DRED diagnostics (DX12), structured logging (`log/slog`) |
 | **Build** | Zero CGO, simple `go build` |
 
@@ -451,7 +451,7 @@ recipe and the explicit non-WebGPU support contract.
 
 - **[Compute Shaders Guide](docs/COMPUTE-SHADERS.md)** — Getting started with compute
 - **[Compute Backend Differences](docs/COMPUTE-BACKENDS.md)** — Per-backend capabilities
-- **[Ray Tracing](docs/RAY-TRACING.md)** — Current status (HAL only) and the plan for public inline ray queries
+- **[Ray Tracing](docs/RAY-TRACING.md)** — Experimental inline ray queries: API, backends and limits
 - **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture
 - **[ROADMAP.md](ROADMAP.md)** — Development milestones
 - **[CHANGELOG.md](CHANGELOG.md)** — Release notes

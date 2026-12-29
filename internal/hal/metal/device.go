@@ -62,7 +62,13 @@ type Device struct {
 	// storage mode selection instead of hasUnifiedMemory.
 	isAppleGPU      bool
 	icbTranslatorMu sync.Mutex
-	icbTranslators  map[gputypes.IndexFormat]indexedICBTranslator
+	// asFence orders acceleration structure builds and the passes that trace
+	// them (see waitAccelerationStructureFence); zero without ray tracing.
+	asFence ID // id<MTLFence>
+	// asPlaceholderBuffer stands for the index buffers of size queries (see
+	// sizeQueryEntries); zero without ray tracing.
+	asPlaceholderBuffer ID // id<MTLBuffer>
+	icbTranslators      map[gputypes.IndexFormat]indexedICBTranslator
 }
 
 // newDevice creates a new Device from a Metal device.
@@ -114,13 +120,27 @@ func newDevice(adapter *Adapter) (*Device, error) {
 		"maxCommandBuffers", maxCommandBuffers,
 	)
 
+	var asFence, asPlaceholderBuffer ID
+	if adapter.supportsRayTracing {
+		asFence = MsgSend(adapter.raw, Sel("newFence"))
+		asPlaceholderBuffer = MsgSend(adapter.raw, Sel("newBufferWithLength:options:"), 16, uintptr(MTLResourceStorageModePrivate))
+		if asFence == 0 || asPlaceholderBuffer == 0 {
+			Release(asFence)
+			Release(asPlaceholderBuffer)
+			Release(queue)
+			return nil, fmt.Errorf("metal: failed to create the acceleration structure fence or placeholder buffer")
+		}
+	}
+
 	return &Device{
-		raw:              adapter.raw,
-		commandQueue:     queue,
-		adapter:          adapter,
-		cmdBudget:        newCommandBudget(maxCommandBuffers),
-		hasUnifiedMemory: hasUMA,
-		isAppleGPU:       isApple,
+		raw:                 adapter.raw,
+		asFence:             asFence,
+		asPlaceholderBuffer: asPlaceholderBuffer,
+		commandQueue:        queue,
+		adapter:             adapter,
+		cmdBudget:           newCommandBudget(maxCommandBuffers),
+		hasUnifiedMemory:    hasUMA,
+		isAppleGPU:          isApple,
 	}, nil
 }
 
@@ -553,6 +573,9 @@ func (d *Device) CreateBindGroup(desc *hal.BindGroupDescriptor) (hal.BindGroup, 
 			res.handle = r.TextureView
 		case gputypes.SamplerBinding:
 			res.handle = r.Sampler
+		case gputypes.AccelerationStructureBinding:
+			res.handle = r.AccelerationStructure
+			res.accelerationStructure = true
 		}
 	}
 	return group, nil
@@ -1638,6 +1661,14 @@ func (d *Device) Destroy() {
 	if d.eventListener != 0 {
 		Release(d.eventListener)
 		d.eventListener = 0
+	}
+	if d.asFence != 0 {
+		Release(d.asFence)
+		d.asFence = 0
+	}
+	if d.asPlaceholderBuffer != 0 {
+		Release(d.asPlaceholderBuffer)
+		d.asPlaceholderBuffer = 0
 	}
 	if d.commandQueue != 0 {
 		Release(d.commandQueue)

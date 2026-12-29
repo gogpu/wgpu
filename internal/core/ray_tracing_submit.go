@@ -156,9 +156,16 @@ func (d *Device) destroyHALBuffers(buffers []hal.Buffer) {
 // TLAS use requires the TLAS to be built and every BLAS it depends on to be
 // built no later than it.
 //
+// The result holds, for each command buffer, the distinct BLASes that the
+// TLASes it builds or uses reference at that point of the submission; it is nil
+// if there are none. Each one carries a reference that the caller must drop
+// once the GPU has executed the command buffer: a later build in the same
+// submission may drop the TLAS's own.
+//
 // Matches Rust wgpu-core command/ray_tracing.rs
-// validate_acceleration_structure_actions.
-func (d *Device) ValidateAccelerationStructureActions(commandBuffers []*CoreCommandBuffer) error {
+// validate_acceleration_structure_actions and
+// set_acceleration_structure_dependencies.
+func (d *Device) ValidateAccelerationStructureActions(commandBuffers []*CoreCommandBuffer) (dependencies [][]*Blas, err error) {
 	hasActions := false
 	for _, cb := range commandBuffers {
 		if cb != nil && cb.mutable != nil && len(cb.mutable.asActions) > 0 {
@@ -167,10 +174,10 @@ func (d *Device) ValidateAccelerationStructureActions(commandBuffers []*CoreComm
 		}
 	}
 	if !hasActions {
-		return nil
+		return nil, nil
 	}
 	if d.rayTracing == nil || d.snatchLock == nil {
-		return ErrDeviceDestroyed
+		return nil, ErrDeviceDestroyed
 	}
 
 	d.rayTracing.mu.Lock()
@@ -189,23 +196,60 @@ func (d *Device) ValidateAccelerationStructureActions(commandBuffers []*CoreComm
 	guard := d.snatchLock.Read()
 	defer guard.Release()
 
-	for _, cb := range commandBuffers {
+	all := make([][]*Blas, len(commandBuffers))
+	for i, cb := range commandBuffers {
 		if cb == nil || cb.mutable == nil {
 			continue
+		}
+		seen := make(map[*Blas]struct{})
+		addDependencies := func(blases []*Blas) {
+			for _, blas := range blases {
+				if _, ok := seen[blas]; ok {
+					continue
+				}
+				seen[blas] = struct{}{}
+				blas.Ref.Clone()
+				all[i] = append(all[i], blas)
+			}
 		}
 		for _, action := range cb.mutable.asActions {
 			var err error
 			if action.build != nil {
 				replaced, err = d.applyBuild(action.build, replaced)
+				if err == nil {
+					for _, built := range action.build.tlases {
+						addDependencies(built.dependencies)
+					}
+				}
 			} else {
-				err = validateTlasUse(action.useTlas, guard)
+				var used []*Blas
+				used, err = validateTlasUse(action.useTlas, guard)
+				addDependencies(used)
 			}
 			if err != nil {
-				return err
+				// Dropped with the replaced ones, after the guard's release.
+				for _, blases := range all {
+					replaced = append(replaced, blases...)
+				}
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return all, nil
+}
+
+// RawBlases returns the HAL acceleration structures of blases, without the
+// destroyed ones.
+func (d *Device) RawBlases(blases []*Blas) []hal.AccelerationStructure {
+	guard := d.snatchLock.Read()
+	defer guard.Release()
+	raws := make([]hal.AccelerationStructure, 0, len(blases))
+	for _, blas := range blases {
+		if raw := blas.Raw(guard); raw != nil {
+			raws = append(raws, raw)
+		}
+	}
+	return raws
 }
 
 // applyBuild assigns the next build index to everything a build command
@@ -250,10 +294,10 @@ func (d *Device) applyBuild(build *asBuild, replaced []*Blas) ([]*Blas, error) {
 }
 
 // validateTlasUse checks that a TLAS bound for shader use is built and not
-// older than the BLASes it references.
-func validateTlasUse(tlas *Tlas, guard SnatchGuard) error {
+// older than the BLASes it references, and returns those BLASes.
+func validateTlasUse(tlas *Tlas, guard SnatchGuard) ([]*Blas, error) {
 	if tlas.Raw(guard) == nil {
-		return &ValidateAsActionsError{
+		return nil, &ValidateAsActionsError{
 			Kind:    ValidateAsActionsErrorDestroyedResource,
 			Message: fmt.Sprintf("TLAS %q is destroyed", tlas.Label()),
 		}
@@ -264,7 +308,7 @@ func validateTlasUse(tlas *Tlas, guard SnatchGuard) error {
 	tlas.mu.Unlock()
 
 	if tlasIndex == 0 {
-		return &ValidateAsActionsError{
+		return nil, &ValidateAsActionsError{
 			Kind:    ValidateAsActionsErrorUsedUnbuiltTlas,
 			Message: fmt.Sprintf("TLAS %q is used before it is built", tlas.Label()),
 		}
@@ -272,25 +316,25 @@ func validateTlasUse(tlas *Tlas, guard SnatchGuard) error {
 	for _, blas := range deps {
 		blasIndex := blas.BuiltIndex()
 		if blasIndex == 0 {
-			return &ValidateAsActionsError{
+			return nil, &ValidateAsActionsError{
 				Kind: ValidateAsActionsErrorUsedUnbuiltBlas,
 				Message: fmt.Sprintf("BLAS %q is used before it is built (in TLAS %q)",
 					blas.Label(), tlas.Label()),
 			}
 		}
 		if blasIndex > tlasIndex {
-			return &ValidateAsActionsError{
+			return nil, &ValidateAsActionsError{
 				Kind: ValidateAsActionsErrorBlasNewerThanTlas,
 				Message: fmt.Sprintf("BLAS %q is newer than the containing TLAS %q",
 					blas.Label(), tlas.Label()),
 			}
 		}
 		if blas.Raw(guard) == nil {
-			return &ValidateAsActionsError{
+			return nil, &ValidateAsActionsError{
 				Kind:    ValidateAsActionsErrorDestroyedResource,
 				Message: fmt.Sprintf("BLAS %q (in TLAS %q) is destroyed", blas.Label(), tlas.Label()),
 			}
 		}
 	}
-	return nil
+	return deps, nil
 }

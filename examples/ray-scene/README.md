@@ -26,10 +26,12 @@ Differences from the Rust example:
   `go test ./examples/ray-scene`.
 
 **Status:** `screenshot.png` is a Vulkan render (RTX 5080), with the
-validation layers clean. It needs an adapter with `FeatureRayQuery`; the Rust FFI and browser backends return `ErrUnsupported`.
+validation layers clean; Metal (Apple M5 Pro) matches it within the threshold.
+It needs an adapter with `FeatureRayQuery`; the Rust FFI and browser backends return `ErrUnsupported`.
 
 ```bash
 GOGPU_GRAPHICS_API=vulkan go run ./examples/ray-scene -o out.png
+# On macOS, use GOGPU_GRAPHICS_API=metal.
 # GOGPU_DEBUG=1 enables validation layers and fails on validation errors.
 ```
 

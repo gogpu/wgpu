@@ -142,3 +142,17 @@ type TlasInstance struct {
 	BlasAddress                    uint64
 	ShaderBindingTableRecordOffset uint32
 }
+
+// AccelerationStructureDependencySetter is an optional Queue capability for
+// backends whose TLASes name their BLASes by address without keeping them
+// resident (Metal). Before submitting command buffers that build or trace a
+// TLAS, the core passes the BLASes the TLAS instances reference; the backend
+// makes them resident while the command buffers execute.
+//
+// It runs at submit and not when a bind group is set, because the BLASes of a
+// TLAS are only known once every earlier build in the submission is.
+//
+// Reference: Rust wgpu-hal CommandEncoder::set_acceleration_structure_dependencies.
+type AccelerationStructureDependencySetter interface {
+	SetAccelerationStructureDependencies(commandBuffers []CommandBuffer, dependencies []AccelerationStructure) error
+}

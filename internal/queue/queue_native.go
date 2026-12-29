@@ -189,8 +189,12 @@ func (q *Queue) submitLocked(commandBuffers []*encoder.CommandBuffer) (uint64, e
 			return 0, err
 		}
 	}
-	if err := q.validateAccelerationStructureActions(commandBuffers); err != nil {
+	blasDependencies, err := q.validateAccelerationStructureActions(commandBuffers)
+	if err != nil {
 		q.device.ReportSubmitValidationError(err.Error())
+		return 0, err
+	}
+	if err := q.setAccelerationStructureDependencies(commandBuffers, blasDependencies); err != nil {
 		return 0, err
 	}
 
@@ -1149,16 +1153,44 @@ func releaseSubmittedInternal(commandBuffers []*encoder.CommandBuffer) {
 // order, assigning build indices (Rust validate_acceleration_structure_actions).
 // Runs after every command buffer passed validateCommandBufferForSubmit, so a
 // rejected Submit assigns no build index.
-func (q *Queue) validateAccelerationStructureActions(commandBuffers []*encoder.CommandBuffer) error {
+//
+// The result holds the BLASes each command buffer reads through a TLAS, or is
+// nil if there are none. The command buffers keep them alive until the GPU is
+// done.
+func (q *Queue) validateAccelerationStructureActions(commandBuffers []*encoder.CommandBuffer) ([][]*core.Blas, error) {
 	if q.device == nil || q.device.Core() == nil {
-		return nil
+		return nil, nil
 	}
 	coreBuffers := make([]*core.CoreCommandBuffer, 0, len(commandBuffers))
 	for _, cb := range commandBuffers {
 		coreBuffers = append(coreBuffers, cb.Core())
 	}
-	if err := q.device.Core().ValidateAccelerationStructureActions(coreBuffers); err != nil {
-		return fmt.Errorf("wgpu: Submit: %w", err)
+	dependencies, err := q.device.Core().ValidateAccelerationStructureActions(coreBuffers)
+	if err != nil {
+		return nil, fmt.Errorf("wgpu: Submit: %w", err)
+	}
+	for i, blases := range dependencies {
+		for _, blas := range blases {
+			commandBuffers[i].AdoptRef(blas.Ref)
+		}
+	}
+	return dependencies, nil
+}
+
+// setAccelerationStructureDependencies tells a backend that needs it which
+// BLASes each command buffer reads through a TLAS.
+func (q *Queue) setAccelerationStructureDependencies(commandBuffers []*encoder.CommandBuffer, dependencies [][]*core.Blas) error {
+	setter, ok := q.hal.(hal.AccelerationStructureDependencySetter)
+	if !ok {
+		return nil
+	}
+	for i, blases := range dependencies {
+		if len(blases) == 0 {
+			continue
+		}
+		if err := setter.SetAccelerationStructureDependencies(commandBuffers[i].HALBufferList(), q.device.Core().RawBlases(blases)); err != nil {
+			return fmt.Errorf("wgpu: Submit: %w", err)
+		}
 	}
 	return nil
 }
